@@ -1071,8 +1071,11 @@ guard_tick() {
     fi
     G_EGRESS_OK=0 G_EGRESS_CHECK=pending G_WAKE_AT=0
   elif (( slept )); then
+    # The Mac can sleep after this tick starts. Measure from the observed
+    # wake and avoid treating the same pause as a new gap on the next tick.
+    now=$(date +%s)
+    G_WAKE_AT=$now G_LAST_TICK=$now
     log "woke: checking the exit before the tunnel reopens (interface ${G_TUN:-none})"
-    G_WAKE_AT=$now
   fi
   local rules_ok=1
   guard_sync_rules || rules_ok=0

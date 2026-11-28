@@ -313,6 +313,38 @@ $(grep -cE 'egress verified: .*\(probe took [0-9]+s\), [0-9]+s after wake' "$STU
   "1 1 1 1 1"
 rm -rf "$STUB"
 
+# A sleep can start after the guard has already sampled the time for this tick.
+guard_setup
+wake_stubs=$(mktemp -d); cp "$STUBS"/* "$wake_stubs/"
+mv "$wake_stubs/netstat" "$wake_stubs/netstat-original"
+cat > "$wake_stubs/netstat" <<'STUB'
+#!/bin/bash
+if [[ -e $STUB/wake-during-tick ]]; then
+  echo "$(($(cat "$STUB/clock") + 120))" > "$STUB/clock"
+  rm -f "$STUB/wake-during-tick" "$STUB/run/sleep-request" "$STUB/run/sleep-ack"
+fi
+exec "${0%/*}/netstat-original" "$@"
+STUB
+cat > "$wake_stubs/date" <<'STUB'
+#!/bin/bash
+if [[ $1 == +%s ]]; then cat "$STUB/clock"; else exec /bin/date "$@"; fi
+STUB
+chmod +x "$wake_stubs/netstat" "$wake_stubs/date"
+date +%s > "$STUB/clock"
+cat > "$hook" <<'STUB'
+#!/bin/bash
+[[ $1 == 0 ]] && touch "$STUB/run/sleep-request"
+if [[ $1 == 1 ]]; then
+  echo "$(($(cat "$STUB/clock") + 3))" > "$STUB/clock"
+  touch "$STUB/wake-during-tick"
+fi
+STUB
+STUBS=$wake_stubs gt 4 "$hook"
+expect_eq "sleep log: wake during a tick uses the fresh time and reopens once" \
+  "$(st phase) $(grep -c 'tunnel reopened 0s after wake' "$STUB/guard.log") $(grep -c 'tunnel reopened' "$STUB/guard.log") $(grep -c 'guard tick gap:' "$STUB/guard.log")" \
+  "open 1 1 0"
+rm -rf "$STUB" "$wake_stubs"
+
 # The exit is silent after wake: logged once, though it was not verified before
 guard_setup
 printf '#!/bin/bash\n[[ $1 == 0 ]] && touch "$STUB/run/sleep-request"\n[[ $1 == 2 ]] && { rm -f "$STUB/run/sleep-request" "$STUB/egress"; sleep 3; }\n[[ $1 == 3 ]] && sleep 3\nexit 0\n' > "$hook"
