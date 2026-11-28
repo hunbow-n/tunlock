@@ -82,6 +82,9 @@ evaluated earlier would decide first and hide what tunlock does.
    interface), or a helper error with the last guard state. After wake,
    look for `macOS reported wake`, the guard's `woke` line, and the exit check
    result with the probe duration and seconds since the guard noticed wake.
+   If the helper logged `no confirmation from the guard`, the guard logs
+   `woke without a sleep request seen` and keeps the tunnel closed until that
+   check.
    Look for `tunnel reopened` when protection returns to `PROTECTED`.
    Compare the sleep and wake timestamps with
    the Sleep and Wake entries of `pmset -g log | grep -E 'Sleep|Wake'`.

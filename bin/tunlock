@@ -1070,13 +1070,20 @@ guard_tick() {
       log "sleep requested: closing the tunnel (last confirmed: phase ${G_PHASE:-none}, exit check $G_EGRESS_CHECK)"
     fi
     G_EGRESS_OK=0 G_EGRESS_CHECK=pending G_WAKE_AT=0
-  elif (( slept )); then
+  elif (( slept )) || [[ -e $RUN_DIR/woke ]]; then
     # The Mac can sleep after this tick starts. Measure from the observed
     # wake and avoid treating the same pause as a new gap on the next tick.
     now=$(date +%s)
+    # The helper marks every wake: a sleep this guard never saw left the rules
+    # of the exit checked before sleep, and the tunnel may now reach another one.
+    if (( ! slept )); then
+      log "woke without a sleep request seen: closing the tunnel (last confirmed: phase ${G_PHASE:-none}, exit check $G_EGRESS_CHECK)"
+      G_EGRESS_OK=0 G_EGRESS_CHECK=pending
+    fi
     G_WAKE_AT=$now G_LAST_TICK=$now
     log "woke: checking the exit before the tunnel reopens (interface ${G_TUN:-none})"
   fi
+  [[ ! -e $RUN_DIR/woke ]] || rm -f "$RUN_DIR/woke"
   local rules_ok=1
   guard_sync_rules || rules_ok=0
   # The AI block is part of every phase's rules.

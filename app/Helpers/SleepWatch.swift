@@ -1,7 +1,8 @@
 // tunlock-sleepwatch: run by the guard (as root). When the Mac is about to
 // sleep it writes RUN_DIR/sleep-request and holds the sleep (up to 5 s) until
 // the guard answers with RUN_DIR/sleep-ack, i.e. the tunnel is closed. On wake
-// it removes the request; the guard reopens only after a fresh exit check.
+// it writes RUN_DIR/woke and removes the request; the guard reopens only after
+// a fresh exit check, even when it never saw the request.
 // Waking on another network, the TUN app may reconnect anywhere: nothing may
 // flow through it before that check.
 import Foundation
@@ -20,6 +21,7 @@ guard CommandLine.arguments.count > 1 else {
 let runDir = CommandLine.arguments[1]
 let request = runDir + "/sleep-request"
 let ack = runDir + "/sleep-ack"
+let woke = runDir + "/woke"
 var rootPort: io_connect_t = 0
 
 func log(_ s: String) {
@@ -65,9 +67,11 @@ let callback: IOServiceInterestCallback = { _, _, messageType, argument in
         }
         IOAllowPowerChange(rootPort, Int(bitPattern: argument))
     case kSystemHasPoweredOn:
+        // The wake mark tells the guard even when it never saw the request.
+        let marked = FileManager.default.createFile(atPath: woke, contents: Data("\(Date().timeIntervalSince1970)\n".utf8))
         try? FileManager.default.removeItem(atPath: request)
         try? FileManager.default.removeItem(atPath: ack)
-        log("macOS reported wake")
+        log(marked ? "macOS reported wake" : "macOS reported wake, could not write the wake mark")
     default:
         break
     }
