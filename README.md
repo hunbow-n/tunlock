@@ -369,6 +369,8 @@ TCP port only means the port answers; the exit is checked separately. An old
 state shows `stale` instead of the last reason. `--porcelain` prints the code
 as `reason=`, and the app and MCP use the same codes.
 Logs: `/var/log/tunlock.log` (guard) and `~/Library/Logs/tunlock-ssh.log`.
+The guard log also shows sleep acknowledgements, exit checks after wake, and
+when the tunnel reopens.
 
 `tunlock run [--quiet] [--timeout N] -- command [args]` runs as you, without
 sudo. It asks the guard for a fresh exit check made for this very request and

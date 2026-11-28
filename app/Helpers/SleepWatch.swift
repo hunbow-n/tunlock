@@ -29,21 +29,45 @@ func log(_ s: String) {
     fflush(stdout)
 }
 
+// What the guard last wrote to its state: the phase pf took and the exit check.
+func lastGuardState() -> String {
+    let lines = (try? String(contentsOfFile: runDir + "/state", encoding: .utf8))?.split(separator: "\n") ?? []
+    func value(_ key: String) -> String {
+        lines.first { $0.hasPrefix(key + "=") }.map { String($0.dropFirst(key.count + 1)) } ?? "unknown"
+    }
+    return "phase \(value("phase")), exit check \(value("egress_check"))"
+}
+
 let callback: IOServiceInterestCallback = { _, _, messageType, argument in
     switch messageType {
     case kCanSystemSleep:
         IOAllowPowerChange(rootPort, Int(bitPattern: argument))
     case kSystemWillSleep:
         try? FileManager.default.removeItem(atPath: ack)
-        FileManager.default.createFile(atPath: request, contents: Data("\(Date().timeIntervalSince1970)\n".utf8))
-        let deadline = Date().addingTimeInterval(5)
-        while !FileManager.default.fileExists(atPath: ack), Date() < deadline { usleep(100_000) }
-        log(FileManager.default.fileExists(atPath: ack) ? "tunnel closed, sleeping" : "no answer from the guard in 5 s, sleeping anyway")
+        let start = DispatchTime.now().uptimeNanoseconds
+        let posted = FileManager.default.createFile(atPath: request, contents: Data("\(Date().timeIntervalSince1970)\n".utf8))
+        if !posted {
+            log("could not write sleep request (last guard state: \(lastGuardState())), sleeping anyway")
+            IOAllowPowerChange(rootPort, Int(bitPattern: argument))
+            return
+        }
+        log("sleep requested, waiting for the guard to close the tunnel")
+        let deadline = start + 5_000_000_000
+        while !FileManager.default.fileExists(atPath: ack), DispatchTime.now().uptimeNanoseconds < deadline { usleep(100_000) }
+        let ms = (DispatchTime.now().uptimeNanoseconds - start) / 1_000_000
+        let phase = (try? String(contentsOfFile: ack, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let phase = phase, phase == "probe" || phase == "block" {
+            log("guard confirmed pf phase \(phase) in \(ms) ms, sleeping")
+        } else if FileManager.default.fileExists(atPath: ack) {
+            log("unreadable or invalid guard acknowledgement after \(ms) ms (last guard state: \(lastGuardState())), sleeping anyway")
+        } else {
+            log("no confirmation from the guard in \(ms) ms (last guard state: \(lastGuardState())), sleeping anyway")
+        }
         IOAllowPowerChange(rootPort, Int(bitPattern: argument))
     case kSystemHasPoweredOn:
         try? FileManager.default.removeItem(atPath: request)
         try? FileManager.default.removeItem(atPath: ack)
-        log("woke up: the guard checks the exit before reopening")
+        log("macOS reported wake")
     default:
         break
     }
