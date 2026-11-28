@@ -47,7 +47,7 @@ func describeLogLine(_ line: String, id: Int, today: String) -> LogEvent? {
         guard let r = msg.range(of: prefix) else { return "" }
         let rest = msg[r.upperBound...].split(separator: " ").map(String.init)
         guard let ip = rest.first?.trimmingCharacters(in: CharacterSet(charactersIn: ",")) else { return "" }
-        if rest.count > 1, rest[1].hasPrefix("("), rest[1].count >= 4 {
+        if rest.count > 1, rest[1].range(of: #"^\([A-Z]{2}\),?$"#, options: .regularExpression) != nil {
             let cc = String(rest[1].dropFirst().prefix(2))
             return "\(ip) \(flagEmoji(cc))"
         }
@@ -65,8 +65,12 @@ func describeLogLine(_ line: String, id: Int, today: String) -> LogEvent? {
         return ev("clock.badge.exclamationmark", .orange, L("Exit not confirmed for too long: internet closed", "Выход давно не подтверждался: интернет закрыт"))
     case msg.hasPrefix("ssh forward down"):
         return ev("cable.connector.slash", .orange, L("SSH dropped: internet closed", "SSH отвалился: интернет закрыт"))
-    case msg.hasPrefix("woke after"):
+    case msg.hasPrefix("woke after"), msg.hasPrefix("woke:"):
         return ev("moon.zzz.fill", .secondary, L("Mac woke up: checking the exit again", "Mac проснулся: проверяю выход заново"))
+    case msg == "sleepwatch: macOS reported wake":
+        return ev("moon.zzz.fill", .secondary, L("macOS reported wake", "macOS сообщила о пробуждении"))
+    case msg.hasPrefix("guard tick gap:"):
+        return ev("clock.badge.exclamationmark", .secondary, L("Guard resumed after a pause: checking the exit again", "Сторож возобновил работу после паузы: проверяю выход заново"))
     case msg.hasPrefix("tun:") && msg.hasSuffix("gone"):
         return ev("bolt.horizontal.circle", .orange, L("TUN app disconnected: internet closed", "TUN-приложение отключилось: интернет закрыт"))
     case msg.hasPrefix("tun:"):

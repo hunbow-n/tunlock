@@ -1005,7 +1005,7 @@ guard_tick() {
   # A long gap between ticks means the Mac slept. The TUN client may have
   # reconnected elsewhere under the same utun, so verify egress again.
   if (( G_LAST_TICK > 0 && now - G_LAST_TICK > 10 )) && [[ $G_EGRESS_OK == 1 ]]; then
-    log "woke after $((now - G_LAST_TICK))s: re-verifying egress"
+    log "guard tick gap: $((now - G_LAST_TICK))s, re-verifying egress"
     G_EGRESS_OK=0 G_EGRESS_CHECK=pending G_WAKE_AT=$now
   fi
   G_LAST_TICK=$now
@@ -1071,7 +1071,7 @@ guard_tick() {
     fi
     G_EGRESS_OK=0 G_EGRESS_CHECK=pending G_WAKE_AT=0
   elif (( slept )); then
-    log "woke: checking the exit before the tunnel reopens"
+    log "woke: checking the exit before the tunnel reopens (interface ${G_TUN:-none})"
     G_WAKE_AT=$now
   fi
   local rules_ok=1
@@ -1102,8 +1102,11 @@ guard_tick() {
   # Tell the sleep helper the tunnel is closed, so the Mac may sleep.
   # The ack carries the confirmed phase for the helper's log; mv so it never reads half a file.
   if (( sleeping )) && [[ $rules_ok == 1 && ! -e $RUN_DIR/sleep-ack ]]; then
-    echo "$G_PHASE" > "$RUN_DIR/sleep-ack.tmp" && mv -f "$RUN_DIR/sleep-ack.tmp" "$RUN_DIR/sleep-ack"
-    log "sleep: pf phase $G_PHASE confirmed, the Mac may sleep"
+    if echo "$G_PHASE" > "$RUN_DIR/sleep-ack.tmp" && mv -f "$RUN_DIR/sleep-ack.tmp" "$RUN_DIR/sleep-ack"; then
+      log "sleep: pf phase $G_PHASE confirmed, acknowledgement published"
+    else
+      log "sleep: pf phase $G_PHASE applied, could not publish acknowledgement"
+    fi
   fi
 
   # A TUN client that gave up (its port was dead while the entry blinked) is
@@ -1155,9 +1158,13 @@ guard_tick() {
     # A pending tunlock run gets a probe of its own, made after its request.
     if (( now - G_PROBE_AT >= interval )) || [[ -n $G_CHECKS ]]; then
       G_PROBE_AT=$now G_PROBED=1
-      local loc='' aw=''
-      (( G_WAKE_AT == 0 )) || aw=", $((now - G_WAKE_AT))s after wake"
+      local loc='' aw='' probe_start probe_end
+      (( G_WAKE_AT == 0 )) || probe_start=$(date +%s)
       read -r ip loc <<< "$(probe_egress || true)"
+      if (( G_WAKE_AT > 0 )); then
+        probe_end=$(date +%s)
+        aw=" (probe took $((probe_end - probe_start))s), $((probe_end - G_WAKE_AT))s after wake"
+      fi
       [[ $loc =~ ^[A-Z]{2}$ ]] || loc=''
       [[ -z $ip ]] || G_EGRESS_COUNTRY=$loc
       if egress_matches "$ip" "$loc"; then
@@ -1174,10 +1181,6 @@ guard_tick() {
         G_EGRESS_OK=0 G_EGRESS_CHECK=no_answer
       fi
       guard_sync_rules || true
-      if [[ $G_PHASE == open ]] && (( G_WAKE_AT > 0 )); then
-        log "tunnel reopened $((now - G_WAKE_AT))s after wake"
-        G_WAKE_AT=0
-      fi
     fi
   fi
 
@@ -1186,6 +1189,10 @@ guard_tick() {
   if pf_anchor_reachable; then G_PF_REACHABLE=1; else G_PF_REACHABLE=0; fi
   G_CONFLICT=$(pf_conflicts | awk 'NR <= 3' | paste -sd ';' -)  # not head: see physical_iface
   pf_rules_live || G_ERROR=${G_ERROR:-"anchor rules missing"}
+  if (( G_WAKE_AT > 0 )) && [[ $G_PHASE == open && $(guard_reason) == ok ]]; then
+    log "tunnel reopened $(($(date +%s) - G_WAKE_AT))s after wake"
+    G_WAKE_AT=0
+  fi
 }
 
 # Everything that may leave outside the tunnel. A change means old pf states

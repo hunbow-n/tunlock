@@ -297,7 +297,7 @@ rm -rf "$STUB"
 # Before sleep: the tunnel closes and the helper is told; no reopening until wake
 guard_setup; printf '#!/bin/bash\n[[ $1 == 0 ]] && touch "$STUB/run/sleep-request"\nexit 0\n' > "$hook"; chmod +x "$hook"; gt 3 "$hook"
 expect_eq "sleep: the tunnel closes before the Mac sleeps and the helper is told" \
-  "$(st phase) $(st egress_ok) $([[ -e $STUB/run/sleep-ack ]] && echo ack)" "probe 0 ack"
+  "$(st phase) $(st egress_ok) $(cat "$STUB/run/sleep-ack")" "probe 0 probe"
 rm -f "$STUB/run/sleep-request" "$STUB/run/sleep-ack"; gt 2
 expect_eq "sleep: after wake it reopens only after a fresh check" "$(st phase) $(st egress_ok)" "open 1"
 rm -rf "$STUB"
@@ -309,7 +309,7 @@ gt 4 "$hook"
 expect_eq "sleep log: request, confirmed phase, wake, exit check and reopening" \
   "$(grep -cE 'sleep requested: closing the tunnel \(last confirmed: phase open, exit check ok\)' "$STUB/guard.log") \
 $(grep -c 'sleep: pf phase probe confirmed' "$STUB/guard.log") $(grep -c 'woke: checking the exit' "$STUB/guard.log") \
-$(grep -cE 'egress verified: .*, [0-9]+s after wake' "$STUB/guard.log") $(grep -cE 'tunnel reopened [0-9]+s after wake' "$STUB/guard.log")" \
+$(grep -cE 'egress verified: .*\(probe took [0-9]+s\), [0-9]+s after wake' "$STUB/guard.log") $(grep -cE 'tunnel reopened [0-9]+s after wake' "$STUB/guard.log")" \
   "1 1 1 1 1"
 rm -rf "$STUB"
 
@@ -321,11 +321,28 @@ expect_eq "sleep log: no answer after wake is logged once" \
   "$(st phase) $(grep -cE 'egress check got no answer: .*[0-9]+s after wake' "$STUB/guard.log")" "probe 1"
 rm -rf "$STUB"
 
+guard_setup
+printf '#!/bin/bash\n[[ $1 == 0 ]] && touch "$STUB/run/sleep-request"\n[[ $1 == 2 ]] && { rm -f "$STUB/run/sleep-request" "$STUB/run/sleep-ack"; echo 192.0.2.55 > "$STUB/egress"; sleep 3; }\nexit 0\n' > "$hook"
+gt 4 "$hook"
+expect_eq "sleep log: a mismatched exit is recorded and does not reopen the tunnel" \
+  "$(st phase) $(grep -cE 'egress MISMATCH: got 192\.0\.2\.55 \(NL\),.*\(probe took [0-9]+s\), [0-9]+s after wake' "$STUB/guard.log") $(grep -c 'tunnel reopened' "$STUB/guard.log")" \
+  "probe 1 0"
+rm -rf "$STUB"
+
 # pf rejects the sleep phase: no ack for the helper, the log tells requested from last confirmed
 guard_setup; printf '#!/bin/bash\n[[ $1 == 0 ]] && { touch "$STUB/run/sleep-request"; : > "$STUB/pf_fail"; }\nexit 0\n' > "$hook"; gt 2 "$hook"
 expect_eq "sleep log: an unconfirmed phase is not acked and names both phases" \
   "$([[ -e $STUB/run/sleep-ack ]] && echo ack || echo no-ack) $(grep -c 'FAILED to apply phase probe (last confirmed: open, exit check pending)' "$STUB/guard.log")" \
   "no-ack 1"
+rm -rf "$STUB"
+
+# The phase can be loaded while publishing the acknowledgement fails.
+guard_setup
+printf '#!/bin/bash\n[[ $1 == 0 ]] && { touch "$STUB/run/sleep-request"; mkdir "$STUB/run/sleep-ack.tmp"; }\nexit 0\n' > "$hook"
+gt 2 "$hook"
+expect_eq "sleep log: acknowledgement write failure is reported without a success message" \
+  "$(st phase) $([[ -e $STUB/run/sleep-ack ]] && echo ack || echo no-ack) $(grep -c 'could not publish acknowledgement' "$STUB/guard.log") $(grep -c 'acknowledgement published' "$STUB/guard.log")" \
+  "probe no-ack 1 0"
 rm -rf "$STUB"
 
 # Block reasons: one code from the guard, the same order as the verdict
