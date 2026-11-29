@@ -378,12 +378,18 @@ expect_eq "sleep log: acknowledgement write failure is reported without a succes
   "probe no-ack 1 0"
 rm -rf "$STUB"
 
-# A wake the guard never saw a sleep request for still closes the tunnel until a fresh exit check
-guard_setup; printf '#!/bin/bash\n[[ $1 == 0 ]] && { touch "$STUB/run/woke"; rm -f "$STUB/egress"; }\nexit 0\n' > "$hook"; gt 2 "$hook"
+# A wake the guard never saw a sleep request for still closes the tunnel until a fresh exit check.
+# The sleep is long: the tick gap fires too, and the log still names the phase loaded through sleep.
+guard_setup
+clock_stubs=$(mktemp -d); cp "$STUBS"/* "$clock_stubs/"
+printf '#!/bin/bash\nif [[ $1 == +%%s ]]; then cat "$STUB/clock"; else exec /bin/date "$@"; fi\n' > "$clock_stubs/date"; chmod +x "$clock_stubs/date"
+date +%s > "$STUB/clock"
+printf '#!/bin/bash\n[[ $1 == 0 ]] && { echo $(($(cat "$STUB/clock") + 120)) > "$STUB/clock"; touch "$STUB/run/woke"; rm -f "$STUB/egress"; }\nexit 0\n' > "$hook"
+STUBS=$clock_stubs gt 2 "$hook"
 expect_eq "sleep: an unseen sleep closes the tunnel on wake until the exit is checked" \
-  "$(st phase) $(st egress_ok) $(grep -c 'woke without a sleep request seen: closing the tunnel (last confirmed: phase open, exit check ok)' "$STUB/guard.log") $([[ -e $STUB/run/woke ]] && echo mark || echo no-mark)" \
-  "probe 0 1 no-mark"
-rm -rf "$STUB"
+  "$(st phase) $(st egress_ok) $(grep -c 'woke without a sleep request seen: closing the tunnel (phase loaded through sleep: open)' "$STUB/guard.log") $(grep -c 'guard tick gap:' "$STUB/guard.log") $([[ -e $STUB/run/woke ]] && echo mark || echo no-mark)" \
+  "probe 0 1 1 no-mark"
+rm -rf "$STUB" "$clock_stubs"
 
 # Block reasons: one code from the guard, the same order as the verdict
 reason() { TUNLOCK_CONF=$STUB/conf TUNLOCK_RUN_DIR=$STUB/run $T status --porcelain | awk -F= '$1 == "reason" { print $2 }'; }

@@ -1076,8 +1076,9 @@ guard_tick() {
     now=$(date +%s)
     # The helper marks every wake: a sleep this guard never saw left the rules
     # of the exit checked before sleep, and the tunnel may now reach another one.
+    # Only the phase is logged: the gap and expiry checks above may already reset the exit check.
     if (( ! slept )); then
-      log "woke without a sleep request seen: closing the tunnel (last confirmed: phase ${G_PHASE:-none}, exit check $G_EGRESS_CHECK)"
+      log "woke without a sleep request seen: closing the tunnel (phase loaded through sleep: ${G_PHASE:-none})"
       G_EGRESS_OK=0 G_EGRESS_CHECK=pending
     fi
     G_WAKE_AT=$now G_LAST_TICK=$now
