@@ -1,5 +1,7 @@
 #!/bin/bash
 # Answers the egress probe with $STUB/egress, or times out.
+# A slow exit: waits $STUB/probe_delay seconds and marks $STUB/probing.
+if [[ -s $STUB/probe_delay ]]; then touch "$STUB/probing"; sleep "$(cat "$STUB/probe_delay")"; fi
 [[ -s $STUB/egress ]] || exit 28
 echo "ip=$(cat "$STUB/egress")"
 echo "loc=NL"

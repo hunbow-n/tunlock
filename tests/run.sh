@@ -302,6 +302,16 @@ rm -f "$STUB/run/sleep-request" "$STUB/run/sleep-ack"; gt 2
 expect_eq "sleep: after wake it reopens only after a fresh check" "$(st phase) $(st egress_ok)" "open 1"
 rm -rf "$STUB"
 
+# A sleep request during a slow exit check is answered within the helper's 5 s
+guard_setup; echo 6 > "$STUB/probe_delay"
+start=$SECONDS; gt 3 & gp=$!
+for _ in $(seq 50); do [[ -e $STUB/probing ]] && break; sleep 0.1; done
+touch "$STUB/run/sleep-request"; pkill -USR1 -P "$gp"
+wait "$gp"
+expect_eq "sleep: a request during a slow exit check gets the ack in time" \
+  "$(cat "$STUB/run/sleep-ack" 2>/dev/null) $((SECONDS - start < 5)) $(st egress_ok)" "probe 1 0"
+rm -rf "$STUB"
+
 # Sleep and wake in one guard: each step is logged once, with the confirmed phase and the time since wake
 guard_setup
 printf '#!/bin/bash\n[[ $1 == 0 ]] && touch "$STUB/run/sleep-request"\n[[ $1 == 2 ]] && { rm -f "$STUB/run/sleep-request" "$STUB/run/sleep-ack"; touch "$STUB/run/woke"; sleep 3; }\nexit 0\n' > "$hook"

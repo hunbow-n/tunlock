@@ -53,6 +53,10 @@ let callback: IOServiceInterestCallback = { _, _, messageType, argument in
             IOAllowPowerChange(rootPort, Int(bitPattern: argument))
             return
         }
+        // Wake the guard from its pause or exit check. Its parent is the guard;
+        // once the guard is gone it is launchd, which must not get the signal.
+        let guardPid = getppid()
+        if guardPid > 1 { kill(guardPid, SIGUSR1) }
         log("sleep requested, waiting for the guard to close the tunnel")
         let deadline = start + 5_000_000_000
         while !FileManager.default.fileExists(atPath: ack), DispatchTime.now().uptimeNanoseconds < deadline { usleep(100_000) }
