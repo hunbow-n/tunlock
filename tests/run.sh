@@ -304,13 +304,14 @@ rm -rf "$STUB"
 
 # Sleep and wake in one guard: each step is logged once, with the confirmed phase and the time since wake
 guard_setup
-printf '#!/bin/bash\n[[ $1 == 0 ]] && touch "$STUB/run/sleep-request"\n[[ $1 == 2 ]] && { rm -f "$STUB/run/sleep-request" "$STUB/run/sleep-ack"; sleep 3; }\nexit 0\n' > "$hook"
+printf '#!/bin/bash\n[[ $1 == 0 ]] && touch "$STUB/run/sleep-request"\n[[ $1 == 2 ]] && { rm -f "$STUB/run/sleep-request" "$STUB/run/sleep-ack"; touch "$STUB/run/woke"; sleep 3; }\nexit 0\n' > "$hook"
 gt 4 "$hook"
 expect_eq "sleep log: request, confirmed phase, wake, exit check and reopening" \
   "$(grep -cE 'sleep requested: closing the tunnel \(last confirmed: phase open, exit check ok\)' "$STUB/guard.log") \
 $(grep -c 'sleep: pf phase probe confirmed' "$STUB/guard.log") $(grep -c 'woke: checking the exit' "$STUB/guard.log") \
-$(grep -cE 'egress verified: .*\(probe took [0-9]+s\), [0-9]+s after wake' "$STUB/guard.log") $(grep -cE 'tunnel reopened [0-9]+s after wake' "$STUB/guard.log")" \
-  "1 1 1 1 1"
+$(grep -cE 'egress verified: .*\(probe took [0-9]+s\), [0-9]+s after wake' "$STUB/guard.log") $(grep -cE 'tunnel reopened [0-9]+s after wake' "$STUB/guard.log") \
+$(grep -c 'without a sleep request seen' "$STUB/guard.log") $([[ -e $STUB/run/woke ]] && echo mark || echo no-mark)" \
+  "1 1 1 1 1 0 no-mark"
 rm -rf "$STUB"
 
 # A sleep can start after the guard has already sampled the time for this tick.
@@ -376,6 +377,19 @@ expect_eq "sleep log: acknowledgement write failure is reported without a succes
   "$(st phase) $([[ -e $STUB/run/sleep-ack ]] && echo ack || echo no-ack) $(grep -c 'could not publish acknowledgement' "$STUB/guard.log") $(grep -c 'acknowledgement published' "$STUB/guard.log")" \
   "probe no-ack 1 0"
 rm -rf "$STUB"
+
+# A wake the guard never saw a sleep request for still closes the tunnel until a fresh exit check.
+# The sleep is long: the tick gap fires too, and the log still names the phase loaded through sleep.
+guard_setup
+clock_stubs=$(mktemp -d); cp "$STUBS"/* "$clock_stubs/"
+printf '#!/bin/bash\nif [[ $1 == +%%s ]]; then cat "$STUB/clock"; else exec /bin/date "$@"; fi\n' > "$clock_stubs/date"; chmod +x "$clock_stubs/date"
+date +%s > "$STUB/clock"
+printf '#!/bin/bash\n[[ $1 == 0 ]] && { echo $(($(cat "$STUB/clock") + 120)) > "$STUB/clock"; touch "$STUB/run/woke"; rm -f "$STUB/egress"; }\nexit 0\n' > "$hook"
+STUBS=$clock_stubs gt 2 "$hook"
+expect_eq "sleep: an unseen sleep closes the tunnel on wake until the exit is checked" \
+  "$(st phase) $(st egress_ok) $(grep -c 'woke without a sleep request seen: closing the tunnel (phase loaded through sleep: open)' "$STUB/guard.log") $(grep -c 'guard tick gap:' "$STUB/guard.log") $([[ -e $STUB/run/woke ]] && echo mark || echo no-mark)" \
+  "probe 0 1 1 no-mark"
+rm -rf "$STUB" "$clock_stubs"
 
 # Block reasons: one code from the guard, the same order as the verdict
 reason() { TUNLOCK_CONF=$STUB/conf TUNLOCK_RUN_DIR=$STUB/run $T status --porcelain | awk -F= '$1 == "reason" { print $2 }'; }

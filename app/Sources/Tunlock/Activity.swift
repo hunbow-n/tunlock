@@ -65,6 +65,8 @@ func describeLogLine(_ line: String, id: Int, today: String) -> LogEvent? {
         return ev("clock.badge.exclamationmark", .orange, L("Exit not confirmed for too long: internet closed", "Выход давно не подтверждался: интернет закрыт"))
     case msg.hasPrefix("ssh forward down"):
         return ev("cable.connector.slash", .orange, L("SSH dropped: internet closed", "SSH отвалился: интернет закрыт"))
+    case msg.hasPrefix("woke without a sleep request seen"):
+        return ev("exclamationmark.triangle.fill", .orange, L("Mac slept before the tunnel closed: internet closed until the exit is checked", "Mac уснул до закрытия туннеля: интернет закрыт до проверки выхода"))
     case msg.hasPrefix("woke after"), msg.hasPrefix("woke:"):
         return ev("moon.zzz.fill", .secondary, L("Mac woke up: checking the exit again", "Mac проснулся: проверяю выход заново"))
     case msg == "sleepwatch: macOS reported wake":
