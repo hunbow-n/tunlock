@@ -739,6 +739,11 @@ fake_guard protected open 1
 expect_eq "sing-box: off stops the built-in TUN" \
   "$(echo direct > "$STUB/db/mode"; TUNLOCK_TEST_PATH=$STUBS TUNLOCK_CONF=$sb_conf TUNLOCK_STATE_DIR=$STUB/db TUNLOCK_RUN_DIR=$STUB/run $T off >/dev/null 2>&1; echo $?) | $(grep -c 'kill SIGTERM system/tunlock.tun' "$STUB/launchctl.log")" "0 | 1"
 done_guard
+rm -rf "$STUB"
+fake_guard protected open 1
+expect_eq "sing-box: off after a switch to an external TUN app still stops the built-in TUN" \
+  "$(echo direct > "$STUB/db/mode"; TUNLOCK_TEST_PATH=$STUBS TUNLOCK_CONF=$F/good.conf TUNLOCK_STATE_DIR=$STUB/db TUNLOCK_RUN_DIR=$STUB/run $T off >/dev/null 2>&1; echo $?) | $(grep -c 'kill SIGTERM system/tunlock.tun' "$STUB/launchctl.log")" "0 | 1"
+done_guard
 unset TUNLOCK_SINGBOX
 
 # ---- the guard restarts a TUN client that gave up while the forward was down
