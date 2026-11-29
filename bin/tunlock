@@ -1691,8 +1691,9 @@ stop_keeper_and_service() {
   uid=$(console_uid)
   # Restarted, the keeper sees mode off and idles without holding the port.
   launchctl kickstart -k "gui/$uid/$SSH_LABEL" >/dev/null 2>&1 || true
-  if tun_managed; then launchctl kill SIGTERM "system/$TUN_LABEL" >/dev/null 2>&1 || true
-  elif [[ -n $TUN_SERVICE ]]; then resolve_tun_service; as_console_user scutil --nc stop "$SVC_REF" >/dev/null 2>&1 || true; fi
+  # Whatever TUN_ENGINE says now: the built-in TUN may predate a switch to an external app.
+  launchctl kill SIGTERM "system/$TUN_LABEL" >/dev/null 2>&1 || true
+  if [[ -n $TUN_SERVICE ]]; then resolve_tun_service; as_console_user scutil --nc stop "$SVC_REF" >/dev/null 2>&1 || true; fi
 }
 
 # The guard's reason, unless its state is too old to say anything.

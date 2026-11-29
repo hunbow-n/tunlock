@@ -102,6 +102,8 @@ if [[ -x $PREFIX/libexec/tunlock/sing-box ]]; then
   chown root:wheel /Library/LaunchDaemons/tunlock.tun.plist
   chmod 644 /Library/LaunchDaemons/tunlock.tun.plist
   reload_job system tunlock.tun /Library/LaunchDaemons/tunlock.tun.plist
+  # Older helpers could leave sing-box behind, reparented to launchd (#86).
+  pkill -P 1 -f "^$PREFIX/libexec/tunlock/sing-box " 2>/dev/null || true
 fi
 sed "s|@PREFIX@|$PREFIX|g" "$SRC/launchd/tunlock.guard.plist" > /Library/LaunchDaemons/tunlock.guard.plist
 chown root:wheel /Library/LaunchDaemons/tunlock.guard.plist
