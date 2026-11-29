@@ -72,7 +72,15 @@ on every network change:
 
 Every phase ends in `block drop quick all`. The guard returns to `probe` and
 closes the tunnel when any of these happens: the exit IP differs, a check gets
-no answer, SSH goes down, or the Mac wakes from sleep.
+no answer, SSH goes down, the network or the TUN interface changes, or the Mac
+wakes from sleep.
+
+An exit change without a local event is caught only by the periodic check:
+within `PROBE_INTERVAL` (30 s by default) plus up to 8 s for the check and the
+guard's step. A change that comes back before the next check can go unnoticed.
+Such a change still goes through the tunnel, never around it: pf lets traffic
+out only through the TUN interface. A smaller `PROBE_INTERVAL` (at least 5)
+narrows the window at the cost of one HTTPS request per check.
 
 **What makes the status trustworthy:**
 

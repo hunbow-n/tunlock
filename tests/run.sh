@@ -391,6 +391,20 @@ expect_eq "sleep: an unseen sleep closes the tunnel on wake until the exit is ch
   "probe 0 1 1 no-mark"
 rm -rf "$STUB" "$clock_stubs"
 
+# Another Wi-Fi on the same en0: the exit is checked at once, and the log names the IP it changed from.
+guard_setup
+clock_stubs=$(mktemp -d); cp "$STUBS"/* "$clock_stubs/"
+printf '#!/bin/bash\nif [[ $1 == +%%s ]]; then cat "$STUB/clock"; else exec /bin/date "$@"; fi\n' > "$clock_stubs/date"; chmod +x "$clock_stubs/date"
+date +%s > "$STUB/clock"
+printf '#!/bin/bash\necho $(($(cat "$STUB/clock") + 3)) > "$STUB/clock"\n[[ $1 == 0 ]] && { echo 192.168.50.1 > "$STUB/gateway"; echo 192.0.2.55 > "$STUB/egress"; }\n[[ $1 == 1 ]] && echo 203.0.113.10 > "$STUB/egress"\nexit 0\n' > "$hook"
+STUBS=$clock_stubs gt 3 "$hook"
+expect_eq "network: a gateway change re-checks the exit before the next interval" \
+  "$(grep -c 'network: en0 via 192.168.1.1 -> en0 via 192.168.50.1, re-verifying egress' "$STUB/guard.log") \
+$(grep -c 'network:' "$STUB/guard.log") $(grep -cE 'egress MISMATCH: got 192\.0\.2\.55 \(NL\), expected .*, previously 203\.0\.113\.10; tunnel closed' "$STUB/guard.log") \
+$(grep -c 'egress verified: 203.0.113.10 (NL) via utun7, previously 192.0.2.55' "$STUB/guard.log") $(st phase) $(st egress_ok)" \
+  "1 1 1 1 open 1"
+rm -rf "$STUB" "$clock_stubs"
+
 # Block reasons: one code from the guard, the same order as the verdict
 reason() { TUNLOCK_CONF=$STUB/conf TUNLOCK_RUN_DIR=$STUB/run $T status --porcelain | awk -F= '$1 == "reason" { print $2 }'; }
 human() { TUNLOCK_CONF=$STUB/conf TUNLOCK_RUN_DIR=$STUB/run $T status 2>&1 || true; }
