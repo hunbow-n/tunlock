@@ -79,7 +79,8 @@ evaluated earlier would decide first and hide what tunlock does.
    `PROTECTED` or stays `BLOCKED`. In `/var/log/tunlock.log`, before sleep:
    `sleep requested`, then `sleep: pf phase probe confirmed` and the helper's
    `guard confirmed pf phase probe in N ms` (`block` if there is no tunnel
-   interface), or a helper error with the last guard state. After wake,
+   interface; N is normally under 1000, even when the request comes during
+   an exit check), or a helper error with the last guard state. After wake,
    look for `macOS reported wake`, the guard's `woke` line, and the exit check
    result with the probe duration and seconds since the guard noticed wake.
    If the helper logged `no confirmation from the guard`, the guard logs
