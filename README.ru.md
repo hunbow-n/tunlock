@@ -168,6 +168,8 @@ Tunlock поставляется с sing-box и может запускать е
   [outbound sing-box](https://sing-box.sagernet.org/configuration/outbound/)
   с тегом `"proxy"` в файл владельца root с правами 600 и укажите путь в
   `SINGBOX_OUTBOUND`. Учётные данные не попадают в `tunlock.conf`.
+  При `UPSTREAM=proxy` поля `server` и `server_port` должны совпадать с
+  `PROXY_HOST` и `PROXY_PORT`, иначе применение настроек остановится с ошибкой.
 - Сторож запускает sing-box (служба launchd `tunlock.tun`) только за
   подтверждёнными правилами файрвола, `tunlock off` его останавливает. DNS идёт
   через туннель. Замком остаётся PF: если sing-box остановится, интернет встанет.

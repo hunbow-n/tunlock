@@ -705,6 +705,16 @@ echo '{ "type": "shadowsocks", "tag": "proxy", "server": "198.51.100.20", "serve
 out=$(TUNLOCK_CONF=$sbx $T render-singbox 2>&1)
 expect_eq "sing-box: the outbound file is used, the proxy stays outside the utun, mask defaults to /30" \
   "$(grep -c '"type": "shadowsocks", "tag": "proxy"' <<< "$out") $(grep -c '"route_exclude_address": \[ "198.51.100.20/32" \]' <<< "$out") $(grep -c '"172.19.0.1/30"' <<< "$out")" "1 1 1"
+# #87: pf allows only PROXY_HOST:PROXY_PORT, so the outbound must point there.
+for wrong in '"198.51.100.20", "server_port": 1080' '"198.51.100.21", "server_port": 8388'; do
+  echo "{ \"type\": \"socks\", \"tag\": \"proxy\", \"server\": $wrong, \"password\": \"s3cret\" }" > "$ob"
+  if out=$(TUNLOCK_CONF=$sbx $T render-singbox 2>&1); then ko "sing-box: rejects an outbound that is not PROXY_HOST:PROXY_PORT ($wrong)" "$out"
+  elif [[ $out == *s3cret* ]]; then ko "sing-box: the mismatch error leaks credentials" "$out"
+  else ok "sing-box: rejects an outbound that is not PROXY_HOST:PROXY_PORT: ${out#tunlock: }"; fi
+done
+{ cat "$sb_conf"; echo "SINGBOX_OUTBOUND=$ob"; } > "$sbx"
+if out=$(TUNLOCK_CONF=$sbx $T render-singbox 2>&1); then ok "sing-box: over SSH the outbound is not compared with a proxy"
+else ko "sing-box: over SSH the outbound is not compared with a proxy" "$out"; fi
 rm -f "$sbx" "$ob"
 expect_eq "sing-box: a config without TUN_ENGINE keeps the external TUN app" \
   "$($T config | awk -F= '$1 == "TUN_ENGINE" { print $2 }')" "app"

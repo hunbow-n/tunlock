@@ -165,6 +165,8 @@ needs to be downloaded or installed.
   [sing-box outbound](https://sing-box.sagernet.org/configuration/outbound/),
   tagged `"proxy"`, into a file owned by root with mode 600 and point
   `SINGBOX_OUTBOUND` at it. The credentials stay out of `tunlock.conf`.
+  With `UPSTREAM=proxy` its `server` and `server_port` must equal
+  `PROXY_HOST` and `PROXY_PORT`, or applying the settings stops with an error.
 - The guard starts sing-box (launchd job `tunlock.tun`) only behind confirmed
   firewall rules; `tunlock off` stops it. DNS goes through the tunnel. pf stays
   the lock: if sing-box stops, the internet stops.

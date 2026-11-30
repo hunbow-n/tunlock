@@ -329,6 +329,14 @@ render_singbox() {
     [[ -r $SINGBOX_OUTBOUND ]] || die "SINGBOX_OUTBOUND: cannot read $SINGBOX_OUTBOUND"
     grep -Eq '"tag"[[:space:]]*:[[:space:]]*"proxy"' "$SINGBOX_OUTBOUND" \
       || die "SINGBOX_OUTBOUND: the outbound needs \"tag\": \"proxy\""
+    if [[ $UPSTREAM == proxy ]]; then
+      # pf lets out only PROXY_HOST:PROXY_PORT, so an outbound elsewhere could never connect (#87).
+      local server port
+      server=$(plutil -extract server raw -o - "$SINGBOX_OUTBOUND" 2>/dev/null) || server='?'
+      port=$(plutil -extract server_port raw -o - "$SINGBOX_OUTBOUND" 2>/dev/null) || port='?'
+      [[ $server == "$PROXY_HOST" && $port == "$PROXY_PORT" ]] \
+        || die "SINGBOX_OUTBOUND connects to $server:$port, but PROXY_HOST:PROXY_PORT is $PROXY_HOST:$PROXY_PORT: make them match"
+    fi
     outbound=$(cat "$SINGBOX_OUTBOUND")
   else
     # SSH -D forwards TCP only: UDP is refused rather than sent elsewhere.
