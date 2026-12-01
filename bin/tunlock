@@ -26,6 +26,8 @@ GUARD_LABEL=tunlock.guard
 SSH_LABEL=tunlock.ssh
 TUN_LABEL=tunlock.tun  # the built-in sing-box TUN (TUN_ENGINE=sing-box)
 TICK=2
+# Checks in a row a verified exit may miss before the tunnel closes.
+EGRESS_MISS_LIMIT=3
 
 die() { echo "tunlock: $*" >&2; exit 1; }
 log() { echo "$(date '+%Y-%m-%d %H:%M:%S') $*"; }
@@ -1011,7 +1013,7 @@ guard_tick() {
   G_LAST_TICK=$now
   G_MODE=$(read_mode)
   G_ACK_NEXT=$req
-  G_PROBED=0
+  G_PROBED=0 G_PROBE_MISSED=0
   checks_take
   G_ERROR=''
   G_WARNING=''
@@ -1166,7 +1168,7 @@ guard_tick() {
   local loc='' aw='' probe_start probe_end pid
   if [[ -n $G_TUN && $rules_ok == 1 && $G_ARMED == 1 && $sleeping == 0 ]]; then
     local interval=$PROBE_INTERVAL
-    [[ $G_EGRESS_OK == 1 ]] || interval=3
+    [[ $G_EGRESS_OK == 1 && $G_EGRESS_MISSES == 0 ]] || interval=3
     # A pending tunlock run gets a probe of its own, made after its request.
     if (( now - G_PROBE_AT >= interval )) || [[ -n $G_CHECKS ]]; then
       G_PROBE_AT=$now G_PROBED=1
@@ -1190,17 +1192,28 @@ guard_tick() {
     [[ $loc =~ ^[A-Z]{2}$ ]] || loc=''
     [[ -z $ip ]] || G_EGRESS_COUNTRY=$loc
     if egress_matches "$ip" "$loc"; then
-      [[ $G_EGRESS_OK == 1 && $ip == "$G_EGRESS_IP" ]] || log "egress verified: $ip${loc:+ ($loc)} via $G_TUN$aw"
-      G_EGRESS_OK=1 G_EGRESS_IP=$ip G_EGRESS_AT=$now G_EGRESS_CHECK=ok
+      if [[ $G_EGRESS_OK == 1 && $ip == "$G_EGRESS_IP" ]]; then
+        (( G_EGRESS_MISSES == 0 )) || log "egress answers again after $G_EGRESS_MISSES missed check(s)"
+      else
+        log "egress verified: $ip${loc:+ ($loc)} via $G_TUN$aw"
+      fi
+      G_EGRESS_OK=1 G_EGRESS_IP=$ip G_EGRESS_AT=$now G_EGRESS_CHECK=ok G_EGRESS_MISSES=0
     elif [[ -n $ip ]]; then
       log "egress MISMATCH: got $ip${loc:+ ($loc)}, expected $(expected_desc); tunnel closed$aw"
-      G_EGRESS_OK=0 G_EGRESS_IP=$ip G_EGRESS_AT=$now G_EGRESS_CHECK=mismatch
+      G_EGRESS_OK=0 G_EGRESS_IP=$ip G_EGRESS_AT=$now G_EGRESS_CHECK=mismatch G_EGRESS_MISSES=0
+    elif [[ $G_EGRESS_OK == 1 ]] && (( G_WAKE_AT == 0 && G_EGRESS_MISSES + 1 < EGRESS_MISS_LIMIT )); then
+      # A verified exit that misses one answer is most likely slow, not
+      # another exit: traffic still leaves only through the TUN. Keep it
+      # open and ask again soon. egress_still_valid bounds the time without
+      # a fresh answer, and a tunlock run check still gets no_answer.
+      G_EGRESS_MISSES=$((G_EGRESS_MISSES + 1)) G_PROBE_MISSED=1
+      log "egress check got no answer ($G_EGRESS_MISSES of $EGRESS_MISS_LIMIT): tunnel kept open, checking again"
     else
       # After wake the first silence is logged too: the exit was not verified before it.
       if [[ $G_EGRESS_OK == 1 ]] || { (( G_WAKE_AT > 0 )) && [[ $G_EGRESS_CHECK != no_answer ]]; }; then
         log "egress check got no answer: tunnel closed until verified$aw"
       fi
-      G_EGRESS_OK=0 G_EGRESS_CHECK=no_answer
+      G_EGRESS_OK=0 G_EGRESS_CHECK=no_answer G_EGRESS_MISSES=0
     fi
     guard_sync_rules || true
   fi
@@ -1230,6 +1243,7 @@ guard_init() {
   G_PF_ENABLED=0 G_PF_RULES=0 G_PF_REACHABLE=- G_ERROR='' G_APPLIED='' G_PROBE_AT=0 G_LAST_TICK=0
   G_ENTRY=unknown G_ENTRY_AT=0 G_SLEEPING=0 G_WARNING='' G_PHYS='' G_EGRESS_COUNTRY='' G_ACK_NEXT='' G_CONFLICT=''
   G_SVC_AT=0 G_SVC_LEFT=3 G_SVC_CHECK_AT=0 G_SVC_WARN='' G_SVC_HELD='' G_AI_CLOSED=0 G_AI_WARNED='' G_WAKE_AT=0
+  G_EGRESS_MISSES=0 G_PROBE_MISSED=0
   # tunlock-sleepwatch signals a sleep request: it cuts the pause between
   # ticks and a running exit check short, so the ack fits the helper's 5 s.
   G_SLEEP_SIGNAL=0
@@ -1318,9 +1332,14 @@ checks_answer() {
     # The answer is written in one step whose failure is checked, and only
     # a regular file ever becomes the answer.
     local body
+    # A run asks for a fresh answer: a missed check kept open for traffic
+    # does not start a command.
+    local eok=$G_EGRESS_OK reason
+    reason=$(guard_reason)
+    if (( G_PROBE_MISSED )); then eok=0 reason=exit_no_answer; fi
     body=$(printf '%s\n' "id=$id" "uid=$uid" "at=$(date +%s)" "probed=$G_PROBED" "mode=$G_MODE" \
-      "egress_ok=$G_EGRESS_OK" "egress_ip=$G_EGRESS_IP" "egress_country=$G_EGRESS_COUNTRY" \
-      "reason=$(guard_reason)" "config=$G_CONF_HASH")
+      "egress_ok=$eok" "egress_ip=$G_EGRESS_IP" "egress_country=$G_EGRESS_COUNTRY" \
+      "reason=$reason" "config=$G_CONF_HASH")
     if ( printf '%s\n' "$body" > "$tmp" ) 2>/dev/null && [[ -f $tmp && ! -L $tmp ]] \
       && chmod 644 "$tmp" 2>/dev/null && mv -f "$tmp" "$ANSWER_DIR/$id" 2>/dev/null; then
       :
