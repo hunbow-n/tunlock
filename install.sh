@@ -84,6 +84,10 @@ if [[ ! -e $CONF ]]; then
   exit 0
 fi
 "$PREFIX/libexec/tunlock/tunlock" render-rules block >/dev/null || die "fix $CONF first"
+# The built-in TUN's outbound is root-only, so only here can it be checked against the config.
+if [[ $("$PREFIX/libexec/tunlock/tunlock" config | sed -n 's/^TUN_ENGINE=//p') == sing-box ]]; then
+  "$PREFIX/libexec/tunlock/tunlock" render-singbox >/dev/null || die "fix $CONF or its SINGBOX_OUTBOUND first"
+fi
 if grep -Eq '^VPS_IP=(192\.0\.2|198\.51\.100|203\.0\.113)\.' "$CONF"; then
   die "$CONF still has the example VPS_IP"
 fi
