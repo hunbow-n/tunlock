@@ -63,6 +63,9 @@ struct SettingsView: View {
         }
         .frame(width: 600, height: 620)
         .onChange(of: config) { _ in saved = false }
+        .onReceive(NotificationCenter.default.publisher(for: .tunlockSettingsTab)) { note in
+            if let next = note.object as? Tab { tab = next }
+        }
     }
 
     @ViewBuilder

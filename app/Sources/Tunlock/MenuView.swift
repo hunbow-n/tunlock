@@ -360,16 +360,33 @@ struct MenuView: View {
                 }
             }
             if let bypass = s["bypass"], !bypass.isEmpty {
-                HStack(spacing: 6) {
-                    Image(systemName: "arrow.uturn.right").foregroundStyle(.secondary)
-                    Text(L("Directly: ", "Напрямую: ") + bypass.replacingOccurrences(of: " ", with: ", "))
-                        .textSelection(.enabled)
-                }
+                bypassLine(bypass.split(separator: " ").map(String.init))
             }
         }
         .font(.caption)
         .foregroundStyle(.secondary)
     }
+
+    /// A few exceptions are listed; a long list is one line with a count, so
+    /// it never stretches the panel. The full list is in Settings.
+    @ViewBuilder
+    private func bypassLine(_ nets: [String]) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: "arrow.uturn.right").foregroundStyle(.secondary)
+            if nets.count <= Self.bypassListed {
+                Text(L("Directly: ", "Напрямую: ") + nets.joined(separator: ", "))
+                    .textSelection(.enabled)
+            } else {
+                Text(L("Directly: \(nets.count) networks", "Напрямую: \(nets.count) \(ruNetworks(nets.count))"))
+                Button(L("Details…", "Подробнее…")) { Windows.shared.showSettings(tab: .exceptions) }
+                    .buttonStyle(.link)
+                    .help(nets.joined(separator: ", "))
+            }
+        }
+    }
+
+    /// More than this many exceptions collapse into a count.
+    static let bypassListed = 3
 
     private func firewall(_ s: [String: String]) -> String {
         switch s["phase"] {
