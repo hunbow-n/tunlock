@@ -16,18 +16,40 @@ enum Shape {
 
 /// Rounds the menu bar panel itself. MenuBarExtra gives no API for its window,
 /// so this reaches it once the view is on screen.
+///
+/// It sits in the panel's background, so its own frame is the panel's size:
+/// every change of that frame, growing or shrinking, resizes the window.
 struct PanelChrome: NSViewRepresentable {
-    func makeNSView(context: Context) -> NSView {
-        let view = NSView()
-        DispatchQueue.main.async { style(view.window) }
-        return view
+    func makeNSView(context: Context) -> ChromeView { ChromeView() }
+
+    func updateNSView(_ view: ChromeView, context: Context) { view.scheduleStyle() }
+}
+
+final class ChromeView: NSView {
+    private var pending = false
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        scheduleStyle()
     }
 
-    func updateNSView(_ view: NSView, context: Context) {
-        DispatchQueue.main.async { style(view.window) }
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        scheduleStyle()
     }
 
-    private func style(_ window: NSWindow?) {
+    /// Once per run loop turn, after SwiftUI has finished laying out.
+    func scheduleStyle() {
+        guard !pending else { return }
+        pending = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.pending = false
+            self.style()
+        }
+    }
+
+    private func style() {
         guard let window, let content = window.contentView else { return }
         window.isOpaque = false
         window.backgroundColor = .clear
@@ -36,17 +58,17 @@ struct PanelChrome: NSViewRepresentable {
         content.layer?.cornerCurve = .continuous
         content.layer?.masksToBounds = true
         window.hasShadow = true
-        fit(window, content)
+        fit(window)
         window.invalidateShadow()
     }
 
     /// MenuBarExtra sizes its window once, when it first shows. Lines that
     /// appear later (running AI clients, warnings, the time zone hint) then
-    /// spill past the bottom corners and hide the footer. Follow the content's
-    /// height, keeping the top edge under the menu bar.
-    private func fit(_ window: NSWindow, _ content: NSView) {
-        content.layoutSubtreeIfNeeded()
-        let want = content.fittingSize.height
+    /// spill past the bottom corners and hide the footer; lines that go away
+    /// leave the panel centred in a window that is too tall. Follow the
+    /// panel's height both ways, keeping the top edge under the menu bar.
+    private func fit(_ window: NSWindow) {
+        let want = frame.height
         guard want > 1, abs(window.frame.height - want) > 0.5 else { return }
         var frame = window.frame
         let top = frame.maxY
