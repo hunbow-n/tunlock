@@ -1,12 +1,13 @@
 #!/bin/bash
 # Install tunlock: root guard (LaunchDaemon) + per-user SSH keeper (LaunchAgent).
-# Usage: sudo ./install.sh [--sudoers] [--confirm-off] [--user NAME]
+# Usage: sudo ./install.sh [--sudoers] [--confirm-off] [--user NAME] [--config FILE]
 #   --sudoers      let the user switch modes and run the leak test without a password
 #                  (without it, an existing passwordless entry is removed)
 #   --confirm-off  turning protection off always asks for the Mac password, even
 #                  with --sudoers: an agent or script cannot do it on its own
 #                  (without it, the setting is cleared)
 #   --user     account that owns the SSH key (default: the one that ran sudo)
+#   --config   validate a proposed config before replacing the installed one
 set -euo pipefail
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin
 PREFIX=/usr/local
@@ -30,6 +31,7 @@ reload_job() { # domain, label, plist
 
 [[ $EUID == 0 ]] || die "run with sudo"
 USER_NAME=${SUDO_USER:-}
+CONFIG_SOURCE=''
 SUDOERS=0
 CONFIRM_OFF=0
 while (( $# )); do
@@ -37,6 +39,7 @@ while (( $# )); do
     --sudoers) SUDOERS=1 ;;
     --confirm-off) CONFIRM_OFF=1 ;;
     --user) USER_NAME=${2:-}; shift ;;
+    --config) CONFIG_SOURCE=${2:?--config needs a file}; shift ;;
     *) die "unknown option $1" ;;
   esac
   shift
@@ -61,6 +64,32 @@ root_only_path "$PREFIX/libexec/tunlock"
 root_only_path "$PREFIX/etc"
 
 install -d -o root -g wheel -m 755 "$PREFIX/libexec/tunlock" "$PREFIX/etc" "$PREFIX/bin"
+
+CONF=$PREFIX/etc/tunlock.conf
+staged_conf=''
+config_to_check=$CONF
+config_label=$CONF
+if [[ -n $CONFIG_SOURCE ]]; then
+  # Validate and publish the same root-owned copy, even if the source changes.
+  staged_conf=$(mktemp "$PREFIX/etc/.tunlock.conf.XXXXXX")
+  trap 'rm -f "$staged_conf"' EXIT
+  cat "$CONFIG_SOURCE" > "$staged_conf"
+  config_to_check=$staged_conf
+  config_label='the proposed config'
+fi
+if [[ -e $config_to_check ]]; then
+  cli=$SRC/bin/tunlock
+  TUNLOCK_CONF=$config_to_check "$cli" render-rules block >/dev/null || die "fix $config_label first"
+  # The built-in TUN's outbound is root-only and must be checked before saving.
+  engine=$(TUNLOCK_CONF=$config_to_check "$cli" config | sed -n 's/^TUN_ENGINE=//p')
+  if [[ $engine == sing-box ]]; then
+    TUNLOCK_CONF=$config_to_check "$cli" render-singbox >/dev/null || die "fix $config_label or its SINGBOX_OUTBOUND first"
+  fi
+  if grep -Eq '^VPS_IP=(192\.0\.2|198\.51\.100|203\.0\.113)\.' "$config_to_check"; then
+    die "$config_label still has the example VPS_IP"
+  fi
+fi
+
 install -o root -g wheel -m 755 "$SRC/bin/tunlock" "$PREFIX/libexec/tunlock/tunlock"
 # Optional sleep helper (built by build-app.sh): closes the tunnel before sleep.
 if [[ -x $SRC/bin/tunlock-sleepwatch ]]; then
@@ -77,22 +106,16 @@ if [[ -x $SRC/bin/sing-box ]]; then
 fi
 ln -sfn "$PREFIX/libexec/tunlock/tunlock" "$PREFIX/bin/tunlock"
 
-CONF=$PREFIX/etc/tunlock.conf
-if [[ ! -e $CONF ]]; then
+if [[ ! -e $config_to_check ]]; then
   install -o root -g wheel -m 644 "$SRC/tunlock.conf.example" "$CONF"
   echo "Created $CONF. Edit it (sudo), then run this installer again."
   exit 0
 fi
-"$PREFIX/libexec/tunlock/tunlock" render-rules block >/dev/null || die "fix $CONF first"
-# The built-in TUN's outbound is root-only, so only here can it be checked against the config.
-if [[ $("$PREFIX/libexec/tunlock/tunlock" config | sed -n 's/^TUN_ENGINE=//p') == sing-box ]]; then
-  "$PREFIX/libexec/tunlock/tunlock" render-singbox >/dev/null || die "fix $CONF or its SINGBOX_OUTBOUND first"
+chown root:wheel "$config_to_check"
+chmod 644 "$config_to_check"
+if [[ -n $staged_conf ]]; then
+  mv -f "$staged_conf" "$CONF"
 fi
-if grep -Eq '^VPS_IP=(192\.0\.2|198\.51\.100|203\.0\.113)\.' "$CONF"; then
-  die "$CONF still has the example VPS_IP"
-fi
-chown root:wheel "$CONF"
-chmod 644 "$CONF"
 
 # Root guard: owns pf. Mode starts as direct unless one was chosen before.
 install -d -o root -g wheel -m 755 /var/db/tunlock
