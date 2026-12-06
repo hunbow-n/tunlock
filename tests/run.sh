@@ -748,6 +748,12 @@ expect_eq "sing-box: tun-run checks the config, then runs it, readable by root o
   "0 | check -c $STUB/run/sing-box.json
 run -c $STUB/run/sing-box.json -D $STUB/run/sing-box | 600"
 rm -f "$STUB/sing-box.log"
+printf 'UPSTREAM=proxy\nPROXY_HOST=198.51.100.20\nPROXY_PORT=8388\nTUN_ADDR=172.19.0.1\nTUN_ENGINE=sing-box\nSINGBOX_OUTBOUND=%s\n' \
+  "$STUB/outbound.json" > "$STUB/conf"
+echo '{ "type": "socks", "tag": "proxy", "server": "198.51.100.20", "server_port": 1080 }' > "$STUB/outbound.json"
+expect_eq "sing-box: a render failure never reuses the previous config" \
+  "$(sb_conf=$STUB/conf sbrun protected) | $(cat "$STUB/sing-box.log" 2>/dev/null)" "1 | "
+rm -f "$STUB/sing-box.log"
 expect_eq "sing-box: tun-run does not start while protection is off" "$(sbrun direct) | $(cat "$STUB/sing-box.log" 2>/dev/null)" "0 | "
 expect_eq "sing-box: tun-run with an external TUN app exits cleanly, so launchd keeps it stopped" \
   "$(echo protected > "$STUB/db/mode"; TUNLOCK_SINGBOX=$STUBS/sing-box TUNLOCK_TEST_PATH=$STUBS TUNLOCK_CONF=$F/good.conf TUNLOCK_STATE_DIR=$STUB/db TUNLOCK_RUN_DIR=$STUB/run $T tun-run >/dev/null 2>&1; echo $?) | $(cat "$STUB/sing-box.log" 2>/dev/null)" "0 | "

@@ -399,7 +399,8 @@ cmd_tun_run() {
   fi
   mkdir -p "$RUN_DIR/sing-box"
   cfg=$RUN_DIR/sing-box.json
-  ( umask 077; render_singbox > "$cfg.tmp" ) && mv -f "$cfg.tmp" "$cfg"
+  ( umask 077; render_singbox > "$cfg.tmp" ) && mv -f "$cfg.tmp" "$cfg" \
+    || die "could not write sing-box config ($cfg)"
   "$bin" check -c "$cfg" || die "sing-box rejected its config ($cfg)"
   exec "$dns_helper" "$TUN_ADDR" "$bin" run -c "$cfg" -D "$RUN_DIR/sing-box"
 }
