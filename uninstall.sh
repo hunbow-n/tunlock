@@ -71,6 +71,8 @@ if [[ -x $CLI ]]; then "$CLI" cleanup >/dev/null 2>&1 || true; fi
 rm -f "$DAEMONS/tunlock.guard.plist"
 # The built-in sing-box TUN (TUN_ENGINE=sing-box), if it was installed.
 launchctl bootout system/tunlock.tun 2>/dev/null || true
+# Older helpers could leave sing-box behind, reparented to launchd (#86).
+pkill -P 1 -f "^$PREFIX/libexec/tunlock/sing-box " 2>/dev/null || true
 rm -f "$DAEMONS/tunlock.tun.plist"
 if [[ -n $USER_NAME && $USER_NAME != root ]]; then
   launchctl bootout "gui/$(id -u "$USER_NAME")/tunlock.ssh" 2>/dev/null || true

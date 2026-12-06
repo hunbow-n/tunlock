@@ -71,16 +71,16 @@ on every network change:
 | `open` | the check returned your server's IP | everything through the tunnel |
 
 Every phase ends in `block drop quick all`. The guard returns to `probe` and
-closes the tunnel when any of these happens: the exit IP differs, a check gets
-no answer, SSH goes down, the network or the TUN interface changes, or the Mac
-wakes from sleep.
+closes the tunnel when any of these happens: the exit IP differs, three checks
+in a row get no answer, SSH goes down, the TUN interface changes, or the Mac
+wakes from sleep. When the physical interface or IPv4 default gateway changes, the
+guard closes the tunnel and checks the exit again in the same tick.
 
-An exit change without a local event is caught only by the periodic check:
-within `PROBE_INTERVAL` (30 s by default) plus up to 8 s for the check and the
-guard's step. A change that comes back before the next check can go unnoticed.
-Such a change still goes through the tunnel, never around it: pf lets traffic
-out only through the TUN interface. A smaller `PROBE_INTERVAL` (at least 5)
-narrows the window at the cost of one HTTPS request per check.
+Without a local network event, a responsive exit is checked within the usual
+`PROBE_INTERVAL` (30 s by default), plus the guard's tick and the time for the
+check itself. An IP change that reverses between two checks can go unnoticed.
+Traffic still follows the TUN interface. A smaller `PROBE_INTERVAL` (minimum
+5 s) narrows this window and sends HTTPS checks more often.
 
 **What makes the status trustworthy:**
 
@@ -173,6 +173,9 @@ needs to be downloaded or installed.
   [sing-box outbound](https://sing-box.sagernet.org/configuration/outbound/),
   tagged `"proxy"`, into a file owned by root with mode 600 and point
   `SINGBOX_OUTBOUND` at it. The credentials stay out of `tunlock.conf`.
+  With `UPSTREAM=proxy` its `server` and `server_port` must equal
+  `PROXY_HOST` and `PROXY_PORT`. If they differ, the app reports an error
+  and leaves the installed configuration in place.
 - The guard starts sing-box (launchd job `tunlock.tun`) only behind confirmed
   firewall rules; `tunlock off` stops it. DNS goes through the tunnel. pf stays
   the lock: if sing-box stops, the internet stops.
@@ -432,8 +435,10 @@ sleep, a Wi-Fi change, a utun renumber, reboot and uninstall.
   process. The guard restores the rules within 2 seconds.
 - **The local network is blocked** while on (printers, AirDrop, NAS), except
   the networks in `BYPASS_NETS`. Those are fully open, all protocols.
-- **A failed check pauses traffic:** one unanswered check closes the tunnel
-  until the next good answer, usually a few seconds.
+- **A silent exit pauses traffic:** one unanswered check keeps a verified
+  tunnel open and asks again within seconds. Three in a row, or no answer for
+  `PROBE_INTERVAL * 2 + 10` seconds, close it until the next good answer.
+  A wrong exit IP closes it at once. `tunlock run` needs its own answer.
 - **TCP to your server's SSH port** (or the relay's) is allowed for every app,
   so SSH can reconnect.
 - **Exit, not identity:** Tunlock controls where traffic leaves. Accounts,

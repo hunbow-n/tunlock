@@ -177,8 +177,24 @@ guard_setup; printf '#!/bin/bash\nrm -f "$STUB/ssh_up"\n' > "$hook"; gt 2 "$hook
 expect_eq "guard: ssh down closes the tunnel until verified" "$(st phase) $(st egress_ok) $(verdict)" "probe 0 blocked"
 rm -rf "$STUB"
 
+# A verified exit that misses one check stays open and is asked again soon
 guard_setup; printf '#!/bin/bash\n[[ $1 == 0 ]] && { rm -f "$STUB/egress"; sleep 6; }\nexit 0\n' > "$hook"; gt 2 "$hook"
-expect_eq "guard: egress probe timeout closes the tunnel" "$(st phase) $(st egress_ok) $(verdict)" "probe 0 blocked"
+expect_eq "guard: one missed exit check keeps the verified tunnel open" \
+  "$(st phase) $(st egress_ok) $(verdict) $(grep -c 'no answer (1 of 3): tunnel kept open' "$STUB/guard.log")" "open 1 protected 1"
+rm -rf "$STUB"
+
+guard_setup; printf '#!/bin/bash\n[[ $1 == 0 ]] && { rm -f "$STUB/egress"; sleep 6; }\n[[ $1 == 1 ]] && { echo 203.0.113.10 > "$STUB/egress"; sleep 3; }\nexit 0\n' > "$hook"; gt 3 "$hook"
+expect_eq "guard: an exit that answers again after a miss stays open" \
+  "$(st phase) $(st egress_ok) $(grep -c 'answers again after 1 missed' "$STUB/guard.log") $(grep -c 'tunnel closed' "$STUB/guard.log")" "open 1 1 0"
+rm -rf "$STUB"
+
+guard_setup; printf '#!/bin/bash\n[[ $1 == 0 ]] && { rm -f "$STUB/egress"; sleep 6; }\n[[ $1 -ge 1 ]] && sleep 3\nexit 0\n' > "$hook"; gt 4 "$hook"
+expect_eq "guard: missed exit checks in a row close the tunnel" \
+  "$(st phase) $(st egress_ok) $(verdict) $(grep -c 'egress check got no answer: tunnel closed' "$STUB/guard.log")" "probe 0 blocked 1"
+rm -rf "$STUB"
+
+guard_setup; printf '#!/bin/bash\n[[ $1 == 0 ]] && { echo 198.51.100.9 > "$STUB/egress"; sleep 6; }\nexit 0\n' > "$hook"; gt 2 "$hook"
+expect_eq "guard: another exit closes the tunnel at once" "$(st phase) $(st egress_ok) $(verdict)" "probe 0 blocked"
 rm -rf "$STUB"
 
 guard_setup; touch "$STUB/states_fail"; gt 2
@@ -302,6 +318,16 @@ rm -f "$STUB/run/sleep-request" "$STUB/run/sleep-ack"; gt 2
 expect_eq "sleep: after wake it reopens only after a fresh check" "$(st phase) $(st egress_ok)" "open 1"
 rm -rf "$STUB"
 
+# A sleep request during a slow exit check is answered within the helper's 5 s
+guard_setup; echo 6 > "$STUB/probe_delay"
+start=$SECONDS; gt 3 & gp=$!
+for _ in $(seq 50); do [[ -e $STUB/probing ]] && break; sleep 0.1; done
+touch "$STUB/run/sleep-request"; pkill -USR1 -P "$gp"
+wait "$gp"
+expect_eq "sleep: a request during a slow exit check gets the ack in time" \
+  "$(cat "$STUB/run/sleep-ack" 2>/dev/null) $((SECONDS - start < 5)) $(st egress_ok)" "probe 1 0"
+rm -rf "$STUB"
+
 # Sleep and wake in one guard: each step is logged once, with the confirmed phase and the time since wake
 guard_setup
 printf '#!/bin/bash\n[[ $1 == 0 ]] && touch "$STUB/run/sleep-request"\n[[ $1 == 2 ]] && { rm -f "$STUB/run/sleep-request" "$STUB/run/sleep-ack"; touch "$STUB/run/woke"; sleep 3; }\nexit 0\n' > "$hook"
@@ -396,13 +422,46 @@ guard_setup
 clock_stubs=$(mktemp -d); cp "$STUBS"/* "$clock_stubs/"
 printf '#!/bin/bash\nif [[ $1 == +%%s ]]; then cat "$STUB/clock"; else exec /bin/date "$@"; fi\n' > "$clock_stubs/date"; chmod +x "$clock_stubs/date"
 date +%s > "$STUB/clock"
-printf '#!/bin/bash\necho $(($(cat "$STUB/clock") + 3)) > "$STUB/clock"\n[[ $1 == 0 ]] && { echo 192.168.50.1 > "$STUB/gateway"; echo 192.0.2.55 > "$STUB/egress"; }\n[[ $1 == 1 ]] && echo 203.0.113.10 > "$STUB/egress"\nexit 0\n' > "$hook"
+cat > "$hook" <<'EOF'
+#!/bin/bash
+case $1 in
+  0)
+    echo "$(($(cat "$STUB/clock") + 1))" > "$STUB/clock"
+    echo 192.168.50.1 > "$STUB/gateway"
+    echo 192.0.2.55 > "$STUB/egress"
+    ;;
+  1)
+    echo "$(($(cat "$STUB/clock") + 3))" > "$STUB/clock"
+    echo 203.0.113.10 > "$STUB/egress"
+    ;;
+esac
+EOF
 STUBS=$clock_stubs gt 3 "$hook"
-expect_eq "network: a gateway change re-checks the exit before the next interval" \
+expect_eq "network: a gateway change re-checks the exit even one second after the previous probe" \
   "$(grep -c 'network: en0 via 192.168.1.1 -> en0 via 192.168.50.1, re-verifying egress' "$STUB/guard.log") \
 $(grep -c 'network:' "$STUB/guard.log") $(grep -cE 'egress MISMATCH: got 192\.0\.2\.55 \(NL\), expected .*, previously 203\.0\.113\.10; tunnel closed' "$STUB/guard.log") \
 $(grep -c 'egress verified: 203.0.113.10 (NL) via utun7, previously 192.0.2.55' "$STUB/guard.log") $(st phase) $(st egress_ok)" \
   "1 1 1 1 open 1"
+expect_eq "network: PF confirms the probe phase before the new exit check returns" \
+  "$(awk '/network: / { changed=1 } changed && /pf: phase probe/ { closed=1 } /egress MISMATCH/ { print closed+0; exit }' "$STUB/guard.log")" "1"
+rm -rf "$STUB"
+
+guard_setup
+printf 'UPSTREAM=proxy\nPROXY_HOST=198.51.100.20\nPROXY_PORT=8388\nTUN_ADDR=10.20.0.1\n' > "$STUB/conf"
+date +%s > "$STUB/clock"
+cat > "$hook" <<'EOF'
+#!/bin/bash
+if [[ $1 == 0 ]]; then
+  echo "$(($(cat "$STUB/clock") + 1))" > "$STUB/clock"
+  echo en1 > "$STUB/physical_iface"
+  rm -f "$STUB/egress"
+fi
+EOF
+echo 198.51.100.20 > "$STUB/egress"
+STUBS=$clock_stubs gt 2 "$hook"
+expect_eq "network: an interface change closes a verified proxy tunnel even when the new probe times out" \
+  "$(st phase) $(st egress_check) $(grep -c 'network: en0 via 192.168.1.1 -> en1 via 192.168.1.1' "$STUB/guard.log") $(grep -c 'egress check got no answer: tunnel closed' "$STUB/guard.log")" \
+  "probe no_answer 1 1"
 rm -rf "$STUB" "$clock_stubs"
 
 # Block reasons: one code from the guard, the same order as the verdict
@@ -709,6 +768,16 @@ echo '{ "type": "shadowsocks", "tag": "proxy", "server": "198.51.100.20", "serve
 out=$(TUNLOCK_CONF=$sbx $T render-singbox 2>&1)
 expect_eq "sing-box: the outbound file is used, the proxy stays outside the utun, mask defaults to /30" \
   "$(grep -c '"type": "shadowsocks", "tag": "proxy"' <<< "$out") $(grep -c '"route_exclude_address": \[ "198.51.100.20/32" \]' <<< "$out") $(grep -c '"172.19.0.1/30"' <<< "$out")" "1 1 1"
+# #87: pf allows only PROXY_HOST:PROXY_PORT, so the outbound must point there.
+for wrong in '"198.51.100.20", "server_port": 1080' '"198.51.100.21", "server_port": 8388'; do
+  echo "{ \"type\": \"socks\", \"tag\": \"proxy\", \"server\": $wrong, \"password\": \"s3cret\" }" > "$ob"
+  if out=$(TUNLOCK_CONF=$sbx $T render-singbox 2>&1); then ko "sing-box: rejects an outbound that is not PROXY_HOST:PROXY_PORT ($wrong)" "$out"
+  elif [[ $out == *s3cret* ]]; then ko "sing-box: the mismatch error leaks credentials" "$out"
+  else ok "sing-box: rejects an outbound that is not PROXY_HOST:PROXY_PORT: ${out#tunlock: }"; fi
+done
+{ cat "$sb_conf"; echo "SINGBOX_OUTBOUND=$ob"; } > "$sbx"
+if out=$(TUNLOCK_CONF=$sbx $T render-singbox 2>&1); then ok "sing-box: over SSH the outbound is not compared with a proxy"
+else ko "sing-box: over SSH the outbound is not compared with a proxy" "$out"; fi
 rm -f "$sbx" "$ob"
 expect_eq "sing-box: a config without TUN_ENGINE keeps the external TUN app" \
   "$($T config | awk -F= '$1 == "TUN_ENGINE" { print $2 }')" "app"
@@ -742,6 +811,12 @@ expect_eq "sing-box: tun-run checks the config, then runs it, readable by root o
   "0 | check -c $STUB/run/sing-box.json
 run -c $STUB/run/sing-box.json -D $STUB/run/sing-box | 600"
 rm -f "$STUB/sing-box.log"
+printf 'UPSTREAM=proxy\nPROXY_HOST=198.51.100.20\nPROXY_PORT=8388\nTUN_ADDR=172.19.0.1\nTUN_ENGINE=sing-box\nSINGBOX_OUTBOUND=%s\n' \
+  "$STUB/outbound.json" > "$STUB/conf"
+echo '{ "type": "socks", "tag": "proxy", "server": "198.51.100.20", "server_port": 1080 }' > "$STUB/outbound.json"
+expect_eq "sing-box: a render failure never reuses the previous config" \
+  "$(sb_conf=$STUB/conf sbrun protected) | $(cat "$STUB/sing-box.log" 2>/dev/null)" "1 | "
+rm -f "$STUB/sing-box.log"
 expect_eq "sing-box: tun-run does not start while protection is off" "$(sbrun direct) | $(cat "$STUB/sing-box.log" 2>/dev/null)" "0 | "
 expect_eq "sing-box: tun-run with an external TUN app exits cleanly, so launchd keeps it stopped" \
   "$(echo protected > "$STUB/db/mode"; TUNLOCK_SINGBOX=$STUBS/sing-box TUNLOCK_TEST_PATH=$STUBS TUNLOCK_CONF=$F/good.conf TUNLOCK_STATE_DIR=$STUB/db TUNLOCK_RUN_DIR=$STUB/run $T tun-run >/dev/null 2>&1; echo $?) | $(cat "$STUB/sing-box.log" 2>/dev/null)" "0 | "
@@ -752,6 +827,11 @@ rm -rf "$STUB"
 fake_guard protected open 1
 expect_eq "sing-box: off stops the built-in TUN" \
   "$(echo direct > "$STUB/db/mode"; TUNLOCK_TEST_PATH=$STUBS TUNLOCK_CONF=$sb_conf TUNLOCK_STATE_DIR=$STUB/db TUNLOCK_RUN_DIR=$STUB/run $T off >/dev/null 2>&1; echo $?) | $(grep -c 'kill SIGTERM system/tunlock.tun' "$STUB/launchctl.log")" "0 | 1"
+done_guard
+rm -rf "$STUB"
+fake_guard protected open 1
+expect_eq "sing-box: off after a switch to an external TUN app still stops the built-in TUN" \
+  "$(echo direct > "$STUB/db/mode"; TUNLOCK_TEST_PATH=$STUBS TUNLOCK_CONF=$F/good.conf TUNLOCK_STATE_DIR=$STUB/db TUNLOCK_RUN_DIR=$STUB/run $T off >/dev/null 2>&1; echo $?) | $(grep -c 'kill SIGTERM system/tunlock.tun' "$STUB/launchctl.log")" "0 | 1"
 done_guard
 unset TUNLOCK_SINGBOX
 
@@ -907,8 +987,8 @@ expect_eq "proxy: guard opens once the exit is the proxy's IP, without any SSH" 
   "$(st phase) $(st egress_ok) $(st ssh) $(st upstream) $(verdict)" "open 1 none proxy protected"
 rm -rf "$STUB"
 guard_setup; cp "$pxc" "$STUB/conf"; echo PROBE_INTERVAL=5 >> "$STUB/conf"; echo 198.51.100.20 > "$STUB/egress"
-printf '#!/bin/bash\n[[ $1 == 0 ]] && { rm -f "$STUB/egress"; sleep 6; }\nexit 0\n' > "$hook"; chmod +x "$hook"; gt 2 "$hook"
-expect_eq "proxy: proxy stops answering -> tunnel closed" "$(st phase) $(st egress_ok) $(verdict)" "probe 0 blocked"
+printf '#!/bin/bash\n[[ $1 == 0 ]] && { rm -f "$STUB/egress"; sleep 6; }\n[[ $1 -ge 1 ]] && sleep 3\nexit 0\n' > "$hook"; chmod +x "$hook"; gt 4 "$hook"
+expect_eq "proxy: proxy stops answering for several checks -> tunnel closed" "$(st phase) $(st egress_ok) $(verdict)" "probe 0 blocked"
 rm -rf "$STUB"
 guard_setup; cp "$pxc" "$STUB/conf"; echo 203.0.113.99 > "$STUB/egress"; gt 2
 expect_eq "proxy: a different exit IP never opens" "$(st phase) $(st egress_ok) $(verdict)" "probe 0 blocked"

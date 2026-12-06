@@ -52,6 +52,8 @@ SSH_FORWARD="-D 127.0.0.1:1080"
 #                        Shadowsocks/VLESS server, put its sing-box outbound,
 #                        tagged "proxy", in a root-only file (mode 600):
 #                        SINGBOX_OUTBOUND=/usr/local/etc/tunlock-outbound.json
+#                        With UPSTREAM=proxy its server and server_port must
+#                        equal PROXY_HOST and PROXY_PORT.
 #                        Leave TUN_SERVICE empty. TUN_MASK defaults to /30.
 #TUN_ENGINE=sing-box
 #SINGBOX_OUTBOUND=/usr/local/etc/tunlock-outbound.json
