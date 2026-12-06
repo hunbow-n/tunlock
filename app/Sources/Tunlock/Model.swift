@@ -356,8 +356,7 @@ final class StatusModel: ObservableObject {
         let tmp = NSTemporaryDirectory() + "tunlock-\(UUID().uuidString).conf"
         do { try config.render().write(toFile: tmp, atomically: true, encoding: .utf8) } catch { return error.localizedDescription }
         defer { try? FileManager.default.removeItem(atPath: tmp) }
-        var cmd = "mkdir -p /usr/local/etc && install -o root -g wheel -m 644 \(shellQuote(tmp)) /usr/local/etc/tunlock.conf"
-        cmd += " && /bin/bash \(shellQuote(Paths.bundled + "/install.sh")) --user \(shellQuote(NSUserName()))"
+        var cmd = "/bin/bash \(shellQuote(Paths.bundled + "/install.sh")) --user \(shellQuote(NSUserName())) --config \(shellQuote(tmp))"
         if passwordless { cmd += " --sudoers" }
         if confirmOff { cmd += " --confirm-off" }
         let r = await runAsAdmin(cmd)
