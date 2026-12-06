@@ -177,8 +177,24 @@ guard_setup; printf '#!/bin/bash\nrm -f "$STUB/ssh_up"\n' > "$hook"; gt 2 "$hook
 expect_eq "guard: ssh down closes the tunnel until verified" "$(st phase) $(st egress_ok) $(verdict)" "probe 0 blocked"
 rm -rf "$STUB"
 
+# A verified exit that misses one check stays open and is asked again soon
 guard_setup; printf '#!/bin/bash\n[[ $1 == 0 ]] && { rm -f "$STUB/egress"; sleep 6; }\nexit 0\n' > "$hook"; gt 2 "$hook"
-expect_eq "guard: egress probe timeout closes the tunnel" "$(st phase) $(st egress_ok) $(verdict)" "probe 0 blocked"
+expect_eq "guard: one missed exit check keeps the verified tunnel open" \
+  "$(st phase) $(st egress_ok) $(verdict) $(grep -c 'no answer (1 of 3): tunnel kept open' "$STUB/guard.log")" "open 1 protected 1"
+rm -rf "$STUB"
+
+guard_setup; printf '#!/bin/bash\n[[ $1 == 0 ]] && { rm -f "$STUB/egress"; sleep 6; }\n[[ $1 == 1 ]] && { echo 203.0.113.10 > "$STUB/egress"; sleep 3; }\nexit 0\n' > "$hook"; gt 3 "$hook"
+expect_eq "guard: an exit that answers again after a miss stays open" \
+  "$(st phase) $(st egress_ok) $(grep -c 'answers again after 1 missed' "$STUB/guard.log") $(grep -c 'tunnel closed' "$STUB/guard.log")" "open 1 1 0"
+rm -rf "$STUB"
+
+guard_setup; printf '#!/bin/bash\n[[ $1 == 0 ]] && { rm -f "$STUB/egress"; sleep 6; }\n[[ $1 -ge 1 ]] && sleep 3\nexit 0\n' > "$hook"; gt 4 "$hook"
+expect_eq "guard: missed exit checks in a row close the tunnel" \
+  "$(st phase) $(st egress_ok) $(verdict) $(grep -c 'egress check got no answer: tunnel closed' "$STUB/guard.log")" "probe 0 blocked 1"
+rm -rf "$STUB"
+
+guard_setup; printf '#!/bin/bash\n[[ $1 == 0 ]] && { echo 198.51.100.9 > "$STUB/egress"; sleep 6; }\nexit 0\n' > "$hook"; gt 2 "$hook"
+expect_eq "guard: another exit closes the tunnel at once" "$(st phase) $(st egress_ok) $(verdict)" "probe 0 blocked"
 rm -rf "$STUB"
 
 guard_setup; touch "$STUB/states_fail"; gt 2
@@ -924,8 +940,8 @@ expect_eq "proxy: guard opens once the exit is the proxy's IP, without any SSH" 
   "$(st phase) $(st egress_ok) $(st ssh) $(st upstream) $(verdict)" "open 1 none proxy protected"
 rm -rf "$STUB"
 guard_setup; cp "$pxc" "$STUB/conf"; echo PROBE_INTERVAL=5 >> "$STUB/conf"; echo 198.51.100.20 > "$STUB/egress"
-printf '#!/bin/bash\n[[ $1 == 0 ]] && { rm -f "$STUB/egress"; sleep 6; }\nexit 0\n' > "$hook"; chmod +x "$hook"; gt 2 "$hook"
-expect_eq "proxy: proxy stops answering -> tunnel closed" "$(st phase) $(st egress_ok) $(verdict)" "probe 0 blocked"
+printf '#!/bin/bash\n[[ $1 == 0 ]] && { rm -f "$STUB/egress"; sleep 6; }\n[[ $1 -ge 1 ]] && sleep 3\nexit 0\n' > "$hook"; chmod +x "$hook"; gt 4 "$hook"
+expect_eq "proxy: proxy stops answering for several checks -> tunnel closed" "$(st phase) $(st egress_ok) $(verdict)" "probe 0 blocked"
 rm -rf "$STUB"
 guard_setup; cp "$pxc" "$STUB/conf"; echo 203.0.113.99 > "$STUB/egress"; gt 2
 expect_eq "proxy: a different exit IP never opens" "$(st phase) $(st egress_ok) $(verdict)" "probe 0 blocked"

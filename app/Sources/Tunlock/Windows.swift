@@ -1,14 +1,23 @@
 import AppKit
 import SwiftUI
 
+extension Notification.Name {
+    /// Asks an open Settings window to switch to the tab in `object`.
+    static let tunlockSettingsTab = Notification.Name("tunlockSettingsTab")
+}
+
 /// Plain AppKit windows: reliable in a menu bar-only app.
 @MainActor
 final class Windows {
     static let shared = Windows()
     private var windows: [String: NSWindow] = [:]
 
-    func showSettings() {
-        show("settings", title: L("Tunlock Settings", "Настройки Tunlock")) { SettingsView() }
+    /// Opens Settings, on `tab` when given. An open window keeps its form
+    /// (unsaved edits included) and only switches to the tab.
+    func showSettings(tab: SettingsView.Tab? = nil) {
+        let open = windows["settings"] != nil
+        show("settings", title: L("Tunlock Settings", "Настройки Tunlock")) { SettingsView(tab: tab ?? .connection) }
+        if open, let tab { NotificationCenter.default.post(name: .tunlockSettingsTab, object: tab) }
     }
 
     func close(_ id: String) {

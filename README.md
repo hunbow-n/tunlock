@@ -71,8 +71,8 @@ on every network change:
 | `open` | the check returned your server's IP | everything through the tunnel |
 
 Every phase ends in `block drop quick all`. The guard returns to `probe` and
-closes the tunnel when any of these happens: the exit IP differs, a check gets
-no answer, SSH goes down, or the Mac wakes from sleep.
+closes the tunnel when any of these happens: the exit IP differs, three checks
+in a row get no answer, SSH goes down, or the Mac wakes from sleep.
 
 **What makes the status trustworthy:**
 
@@ -427,8 +427,10 @@ sleep, a Wi-Fi change, a utun renumber, reboot and uninstall.
   process. The guard restores the rules within 2 seconds.
 - **The local network is blocked** while on (printers, AirDrop, NAS), except
   the networks in `BYPASS_NETS`. Those are fully open, all protocols.
-- **A failed check pauses traffic:** one unanswered check closes the tunnel
-  until the next good answer, usually a few seconds.
+- **A silent exit pauses traffic:** one unanswered check keeps a verified
+  tunnel open and asks again within seconds. Three in a row, or no answer for
+  `PROBE_INTERVAL * 2 + 10` seconds, close it until the next good answer.
+  A wrong exit IP closes it at once. `tunlock run` needs its own answer.
 - **TCP to your server's SSH port** (or the relay's) is allowed for every app,
   so SSH can reconnect.
 - **Exit, not identity:** Tunlock controls where traffic leaves. Accounts,
