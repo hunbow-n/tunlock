@@ -102,8 +102,7 @@ func describeLogLine(_ line: String, id: Int, today: String) -> LogEvent? {
 
 struct ActivityView: View {
     @EnvironmentObject var model: StatusModel
-    @State private var events: [LogEvent]? = readGuardLog()
-    private let timer = Timer.publish(every: 3, on: .main, in: .common).autoconnect()
+    @State private var events: [LogEvent]?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -138,7 +137,12 @@ struct ActivityView: View {
             }
         }
         .padding(16)
-        .onReceive(timer) { _ in events = readGuardLog() }
+        .task {
+            while !Task.isCancelled {
+                events = readGuardLog()
+                try? await Task.sleep(nanoseconds: 3_000_000_000)
+            }
+        }
     }
 }
 
