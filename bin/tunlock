@@ -273,16 +273,22 @@ ifconfig_dump() {
   if [[ -n ${TUNLOCK_TEST_IFCONFIG:-} ]]; then cat "$TUNLOCK_TEST_IFCONFIG"; else ifconfig -a; fi
 }
 
-# The utun number changes between connects, so find it by its address.
-find_tun() { find_tun_mask | awk '{ print $1 }'; }
-
-# "utunN 0xffffff.." for the utun carrying TUN_ADDR.
+# The utun number changes between connects. Return "utunN 0xffffff.." for a
+# unique match, "ambiguous" for multiple interfaces, or nothing for no match.
 find_tun_mask() {
   ifconfig_dump | awk -v ip="$TUN_ADDR" -v mask="$TUN_MASK" '
     /^[a-z]/ { sub(/:.*/, "", $1); ifc = $1; next }
     ifc ~ /^utun[0-9]+$/ && $1 == "inet" && $2 == ip && (mask == "" || $NF == mask) {
-      print ifc, $NF; exit
+      if (!seen[ifc]++ && ++count == 1) match_tun = ifc " " $NF
+    }
+    END {
+      if (count == 1) print match_tun
+      if (count > 1) print "ambiguous"
     }'
+}
+
+tun_conflict_text() {
+  echo "multiple utun interfaces match $TUN_ADDR${TUN_MASK:+ (mask $TUN_MASK)}. Stop the extra TUN app or give it a different address."
 }
 
 # The TUN client's own subnet (TUN_ADDR with a hex mask), e.g. 10.20.0.0/30.
@@ -413,7 +419,7 @@ tun_client_start() {
 
 # Ask a fixed IP (no DNS) which address we come from, through the tunnel.
 probe_egress() {
-  curl -4fsS --noproxy '*' --interface "$TUN_ADDR" --connect-timeout 4 --max-time 6 \
+  curl -4fsS --noproxy '*' --interface "if!$1" --connect-timeout 4 --max-time 6 \
     "$PROBE_URL" 2>/dev/null | awk -F= '$1 == "ip" { ip = $2 } $1 == "loc" { loc = $2 } END { if (ip != "") print ip, loc }'
 }
 
@@ -853,7 +859,7 @@ write_state() {
 #   off / release_failed  direct mode, rules removed or not
 #   pf_conflict pf_error pf_disabled pf_unreachable pf_no_rules
 #                         unprotected: tunlock's rules are not (alone) in force
-#   sleep no_tun exit_mismatch entry_down ssh_down exit_no_answer exit_pending
+#   sleep tun_ambiguous no_tun exit_mismatch entry_down ssh_down exit_no_answer exit_pending
 #                         blocked: nothing leaves, and this is the first cause
 #   unknown               none of the above: no guess
 guard_reason() {
@@ -867,6 +873,7 @@ guard_reason() {
   elif [[ $G_PHASE == open ]]; then echo ok
   elif [[ $G_PHASE != block && $G_PHASE != probe ]]; then echo unknown
   elif [[ ${G_SLEEPING:-0} == 1 ]]; then echo sleep
+  elif [[ $G_TUN_AMBIGUOUS == 1 ]]; then echo tun_ambiguous
   elif [[ -z $G_TUN ]]; then echo no_tun
   # An exit seen answering from another address is a fact; a failed probe
   # of the entry may be a one-off. The probe stays visible as entry_up.
@@ -1004,8 +1011,24 @@ egress_still_valid() {
   G_EGRESS_OK=0 G_EGRESS_CHECK=pending
 }
 
+guard_set_tun() {
+  local found=$1 tun=${1%% *}
+  if [[ $found == ambiguous ]]; then
+    [[ $G_TUN_AMBIGUOUS == 1 ]] || log "$(tun_conflict_text)"
+    G_TUN_AMBIGUOUS=1 tun=''
+  else
+    G_TUN_AMBIGUOUS=0
+  fi
+  if [[ -n $tun && -z $TUN_MASK ]]; then TUN_NET=$(tun_net "${found#* }"); fi
+  if [[ $tun != "$G_TUN" ]]; then
+    [[ -n $tun ]] && log "tun: ${G_TUN:-none} -> $tun" || log "tun: $G_TUN no longer selected"
+    G_TUN=$tun
+    G_EGRESS_OK=0 G_EGRESS_CHECK=pending G_EGRESS_MISSES=0 G_PROBE_AT=0
+  fi
+}
+
 guard_tick() {
-  local now ip tun req
+  local now ip req
   now=$(date +%s)
   # Read the CLI's request id before the mode: the CLI writes the mode first,
   # so an id seen here always comes with its mode. Echoed as ack in the state.
@@ -1058,7 +1081,7 @@ guard_tick() {
       G_APPLIED=''
     fi
     rm -f "$RUN_DIR/armed"
-    G_PHASE=direct G_TUN='' G_EGRESS_OK=0 G_EGRESS_CHECK=pending G_ARMED=0 G_WAKE_AT=0
+    G_PHASE=direct G_TUN='' G_TUN_AMBIGUOUS=0 G_EGRESS_OK=0 G_EGRESS_CHECK=pending G_ARMED=0 G_WAKE_AT=0
     G_PF_RULES=0 G_PF_REACHABLE=- G_CONFLICT='' G_SVC_LEFT=3
     if pf_enabled; then G_PF_ENABLED=1; else G_PF_ENABLED=0; fi
     return
@@ -1069,14 +1092,8 @@ guard_tick() {
   fi
 
   local tm
-  tm=$(find_tun_mask || true)
-  tun=${tm%% *}
-  if [[ -n $tun && -z $TUN_MASK ]]; then TUN_NET=$(tun_net "${tm#* }"); fi
-  if [[ $tun != "$G_TUN" ]]; then
-    [[ -n $tun ]] && log "tun: ${G_TUN:-none} -> $tun" || log "tun: $G_TUN gone"
-    G_TUN=$tun
-    G_EGRESS_OK=0 G_EGRESS_CHECK=pending  # a new interface has to prove its egress again
-  fi
+  tm=$(find_tun_mask) || tm=''
+  guard_set_tun "$tm"
   egress_still_valid "$now"
   # The Mac is about to sleep (tunlock-sleepwatch asks): close the tunnel now,
   # and keep it closed until a fresh exit check after wake.
@@ -1148,8 +1165,8 @@ guard_tick() {
   else [[ $G_SSH == up ]] && fwd=1
   fi
   if (( ! fwd )); then G_SVC_LEFT=3 G_SVC_HELD=''
-  elif [[ -n $tun ]]; then G_SVC_LEFT=0
-  elif tun_client_set && [[ $sleeping == 0 && $rules_ok == 1 && $G_ARMED == 1 && -z $G_ERROR ]] \
+  elif [[ -n $G_TUN ]]; then G_SVC_LEFT=0
+  elif tun_client_set && [[ $G_TUN_AMBIGUOUS == 0 && $sleeping == 0 && $rules_ok == 1 && $G_ARMED == 1 && -z $G_ERROR ]] \
     && (( G_SVC_LEFT > 0 && now - G_SVC_AT >= 60 * (3 - G_SVC_LEFT) )) \
     && [[ $G_SVC_HELD != svc || -z $G_SVC_WARN ]]; then  # a missing service waits for the minute check
     # The same checks as the verdict, right now: pf on, the anchor reached,
@@ -1190,7 +1207,7 @@ guard_tick() {
       G_PROBE_AT=$now G_PROBED=1
       (( G_WAKE_AT == 0 )) || probe_start=$(date +%s)
       # In the background: only a wait lets the sleep signal through.
-      probe_egress > "$RUN_DIR/probe.out" 2>/dev/null &
+      probe_egress "$G_TUN" > "$RUN_DIR/probe.out" 2>/dev/null &
       pid=$!
       wait "$pid" 2>/dev/null || true
       read -r ip loc < "$RUN_DIR/probe.out" || true
@@ -1201,6 +1218,17 @@ guard_tick() {
     kill "$pid" 2>/dev/null || true
     G_PROBED=0
   elif (( G_PROBED )); then
+    local current_tm
+    current_tm=$(find_tun_mask) || current_tm=''
+    if [[ $current_tm != "$tm" ]]; then
+      # The response cannot verify a changed interface or an ambiguous match.
+      G_PROBED=0
+      [[ $current_tm == ambiguous ]] || current_tm=''
+      guard_set_tun "$current_tm"
+      guard_sync_rules || true
+    fi
+  fi
+  if (( G_PROBED )); then
     if (( G_WAKE_AT > 0 )); then
       probe_end=$(date +%s)
       aw=" (probe took $((probe_end - probe_start))s), $((probe_end - G_WAKE_AT))s after wake"
@@ -1256,7 +1284,7 @@ policy_fingerprint() {
 guard_init() {
   mkdir -p "$STATE_DIR" "$RUN_DIR"
   chmod 755 "$STATE_DIR" "$RUN_DIR"
-  G_MODE='' G_PHASE='' G_TUN='' G_SSH='' G_EGRESS_IP='' G_EGRESS_OK=0 G_EGRESS_AT=0 G_EGRESS_CHECK=pending
+  G_MODE='' G_PHASE='' G_TUN='' G_TUN_AMBIGUOUS=0 G_SSH='' G_EGRESS_IP='' G_EGRESS_OK=0 G_EGRESS_AT=0 G_EGRESS_CHECK=pending
   G_PF_ENABLED=0 G_PF_RULES=0 G_PF_REACHABLE=- G_ERROR='' G_APPLIED='' G_PROBE_AT=0 G_LAST_TICK=0
   G_ENTRY=unknown G_ENTRY_AT=0 G_SLEEPING=0 G_WARNING='' G_PHYS='' G_NET='' G_EGRESS_COUNTRY='' G_ACK_NEXT='' G_CONFLICT=''
   G_SVC_AT=0 G_SVC_LEFT=3 G_SVC_CHECK_AT=0 G_SVC_WARN='' G_SVC_HELD='' G_AI_CLOSED=0 G_AI_WARNED='' G_WAKE_AT=0
@@ -1771,6 +1799,7 @@ reason_text() {
     pf_unreachable) echo "the root pf ruleset does not reach tunlock's anchor; run: tunlock doctor" ;;
     pf_no_rules) echo "tunlock's anchor holds no rules; run: tunlock doctor" ;;
     sleep) echo "the Mac is going to sleep; the exit is checked again after wake" ;;
+    tun_ambiguous) tun_conflict_text ;;
     no_tun) echo "no TUN interface; turn on your TUN app in TUN mode" ;;
     entry_down) echo "the TCP port of the entry ($(state_get entry)) does not answer; check the proxy or server" ;;
     ssh_down) echo "SSH forward is down; waiting for it to reconnect (tunlock logs)" ;;
@@ -1848,7 +1877,7 @@ cmd_run() {
     fi
     case $reason in
       # Waiting does not help: the user or the exit has to change.
-      off | release_failed | pf_conflict | exit_mismatch)
+      off | release_failed | pf_conflict | tun_ambiguous | exit_mismatch)
         run_refuse "$reason: $(reason_text "$reason")"; return ;;
     esac
     (( $(date +%s) < deadline )) || { run_refuse "$reason: $(reason_text "$reason")"; return; }
@@ -1987,7 +2016,7 @@ ipv6_baseline_save() { # network reach
 cmd_test() {
   require_root
   load_config
-  local phys mode ip r fails=0 missing=0 skipped=0 has6=0 unconfirmed=
+  local phys mode ip='' r fails=0 missing=0 skipped=0 has6=0 unconfirmed=
   phys=$(physical_iface)
   mode=$(read_mode)
   echo "Mode: $mode, physical interface: ${phys:-none}, expected egress: $(expected_desc)"
@@ -2025,12 +2054,17 @@ cmd_test() {
     [[ -z $conflict ]] && r=ok || r=fail
     check "no other pf rules decide before tunlock" ok "$r" "$conflict"
   fi
-  local loc=''
-  read -r ip loc <<< "$(trace -4 --interface "$TUN_ADDR" "$PROBE_URL" || true)"
+  local loc='' tm tun_note=''
+  tm=$(find_tun_mask) || tm=''
+  case $tm in
+    ambiguous) tun_note=$(tun_conflict_text) ;;
+    '') tun_note="no matching utun" ;;
+    *) read -r ip loc <<< "$(trace -4 --interface "if!${tm%% *}" "$PROBE_URL" || true)" ;;
+  esac
   egress_matches "$ip" "$loc" && r=ok || r=fail
   local tun_ip=''
   [[ $r == ok ]] && tun_ip=$ip
-  check "tunnel HTTPS by IP ($PROBE_IP)" ok "$r" "${ip:-no answer}${loc:+ $loc}"
+  check "tunnel HTTPS by IP ($PROBE_IP)" ok "$r" "${tun_note:-${ip:-no answer}${loc:+ $loc}}"
   read -r ip loc <<< "$(trace -4 https://www.cloudflare.com/cdn-cgi/trace || true)"
   egress_matches "$ip" "$loc" && r=ok || r=fail
   check "HTTPS by name, system DNS and route" ok "$r" "${ip:-no answer}${loc:+ $loc}"
@@ -2153,14 +2187,18 @@ cmd_doctor() {
   fi
   load_config
   guard_running && item ok "guard running ($GUARD_LABEL)" || item bad "guard not loaded ($GUARD_LABEL)"
+  local tm
+  tm=$(find_tun_mask) || tm=''
+  case $tm in
+    ambiguous) item bad "$(tun_conflict_text)" ;;
+    '') item bad "no utun with $TUN_ADDR (TUN client off?)" ;;
+    *) item ok "TUN $TUN_ADDR on ${tm%% *}" ;;
+  esac
   if tun_managed; then
     [[ -x $(singbox_bin) ]] && item ok "built-in sing-box at $(singbox_bin)" || item bad "built-in sing-box missing: run install.sh"
     launchctl print "system/$TUN_LABEL" >/dev/null 2>&1 && item ok "TUN job loaded ($TUN_LABEL)" || item bad "TUN job not loaded ($TUN_LABEL): run install.sh"
   fi
-  local tun
   if [[ $UPSTREAM == proxy ]]; then
-    tun=$(find_tun || true)
-    [[ -n $tun ]] && item ok "TUN $TUN_ADDR on $tun" || item bad "no utun with $TUN_ADDR (TUN client off?)"
     entry_up && item ok "proxy $ENTRY_HOST:$ENTRY_PORT reachable outside the tunnel" \
       || item bad "proxy $ENTRY_HOST:$ENTRY_PORT not reachable outside the tunnel"
     if [[ $EUID == 0 ]]; then
@@ -2174,8 +2212,6 @@ cmd_doctor() {
   else item bad "ssh agent not loaded for uid $u ($SSH_LABEL)"; fi
   ssh_up && item ok "forward listening on $HEALTH_HOST:$HEALTH_PORT" \
     || item bad "nothing listens on $HEALTH_HOST:$HEALTH_PORT"
-  tun=$(find_tun || true)
-  [[ -n $tun ]] && item ok "TUN $TUN_ADDR on $tun" || item bad "no utun with $TUN_ADDR (TUN client off?)"
   local kh="$HOME/.ssh/known_hosts"
   if [[ -n ${SUDO_USER:-} ]]; then
     kh=$(dscl . -read "/Users/$SUDO_USER" NFSHomeDirectory | awk '{ print $2 }')/.ssh/known_hosts
@@ -2200,9 +2236,15 @@ cmd_doctor() {
 }
 
 cmd_config() {
-  local key
+  local key tm
   for key in $CONFIG_KEYS PROBE_IP HEALTH_HOST HEALTH_PORT ENTRY_HOST ENTRY_PORT; do echo "$key=${!key}"; done
-  echo "TUN_IFACE=$(find_tun || true)"
+  tm=$(find_tun_mask) || tm=''
+  if [[ $tm == ambiguous ]]; then
+    echo "TUN_IFACE="
+    echo "TUN_CONFLICT=1"
+  else
+    echo "TUN_IFACE=${tm%% *}"
+  fi
 }
 
 usage() {

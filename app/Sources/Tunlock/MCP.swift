@@ -79,7 +79,7 @@ enum MCPServer {
 
     static let tools: [[String: Any]] = [
         ["name": "status",
-         "description": "Tunlock's current state: on/off, verdict (protected, blocked, off…), reason (why it is blocked or unprotected: no_tun, entry_down, ssh_down, exit_mismatch, exit_no_answer, exit_pending, pf_*, sleep, stale, unknown), exit IP and country, SSH or proxy (entry_up is only a TCP port check), firewall phase. Read-only.",
+         "description": "Tunlock's current state: on/off, verdict (protected, blocked, off…), reason (why it is blocked or unprotected: no_tun, tun_ambiguous, entry_down, ssh_down, exit_mismatch, exit_no_answer, exit_pending, pf_*, sleep, stale, unknown), exit IP and country, SSH or proxy (entry_up is only a TCP port check), firewall phase. Read-only.",
          "inputSchema": schema([:])],
         ["name": "detect",
          "description": "What is on this Mac, without any network request: utun interfaces with IPv4 (TUN apps), VPN service names, the local network, and the setup-relevant fields of the installed Tunlock config. Read-only.",
@@ -93,7 +93,7 @@ enum MCPServer {
          "inputSchema": schema(["host": str, "port": str], required: ["host", "port"])],
         ["name": "check_exit",
          "description": "Through a current TUN interface only: the exit IP and country (1.1.1.1), what claude.ai, api.anthropic.com and chatgpt.com see, and the Mac's time zone (sites can read it; one far from the exit's country stands out).",
-         "inputSchema": schema(["tun_addr": str], required: ["tun_addr"])],
+         "inputSchema": schema(["tun_addr": str, "tun_mask": ["type": "string", "description": "Optional hex mask from detect, such as 0xfffffffc. The address and mask must match one utun."]], required: ["tun_addr"])],
         ["name": "validate_config",
          "description": "Validate a complete tunlock.conf (KEY=value lines) with the same parser the root guard uses. Returns the errors, or the effective settings and the firewall rules each phase would load. Changes nothing.",
          "inputSchema": schema(["config": str], required: ["config"])],
@@ -107,7 +107,7 @@ enum MCPServer {
         "detect": { _ in detect() },
         "check_ssh": checkSSH,
         "check_proxy": checkProxy,
-        "check_exit": { args in checkExit(args["tun_addr"] as? String ?? "") },
+        "check_exit": { args in checkExit(args["tun_addr"] as? String ?? "", mask: args["tun_mask"] as? String ?? "") },
         "validate_config": { args in
             let r = validate(args["config"] as? String ?? "") ?? "could not validate"
             return (r, !r.hasPrefix("VALID"))
@@ -184,16 +184,20 @@ enum MCPServer {
         return r.status == 0 ? ("The proxy answers on \(host):\(port)", false) : ("No answer from \(host):\(port)", true)
     }
 
-    static func checkExit(_ tunAddr: String) -> (String, Bool) {
+    static func checkExit(_ tunAddr: String, mask: String) -> (String, Bool) {
         // Only an address that sits on a utun right now, and the request is bound
         // to that interface by name: a Wi-Fi address can never reveal the direct IP.
-        switch probeExit(tunAddr: tunAddr) {
+        switch probeExit(tunAddr: tunAddr, tunMask: mask) {
         case .notTun:
-            return ("\(tunAddr) is not on any utun interface right now (see detect). Only TUN interfaces can be checked.", true)
+            return (mask.isEmpty
+                    ? "\(tunAddr) is not on any utun interface right now (see detect). Only TUN interfaces can be checked."
+                    : "No utun matches \(tunAddr) with mask \(mask) right now. See detect.", true)
+        case .ambiguousTun:
+            return ("Multiple utun interfaces match \(tunAddr) and the optional mask. Use detect to check their masks. If they match too, stop the extra TUN app or give it a different address.", true)
         case .noAnswer:
             return ("No answer through \(tunAddr): is the TUN app on and connected?", true)
-        case .seen(let ip, let country):
-            let ai = probeAIHosts(tunAddr: tunAddr).map { ["host": $0.host, "ip": $0.ip, "country": $0.country] }
+        case .seen(let ip, let country, let interface):
+            let ai = probeAIHosts(interface: interface).map { ["host": $0.host, "ip": $0.ip, "country": $0.country] }
             let tz = macTimeZone()
             return (json(["exit_ip": ip, "exit_country": country, "seen_by_ai_services": ai,
                           "mac_time_zone": tz.zone, "mac_time_zone_country": tz.country]), false)
@@ -232,7 +236,7 @@ enum MCPServer {
         }
         let saved = parsed.render()
         let a = lines(effective(merged).text), b = lines(effective(saved).text)
-        changed += a.keys.sorted().filter { $0 != "TUN_IFACE" && $0 != "SSH_IDENTITY" && a[$0] != b[$0] }
+        changed += a.keys.sorted().filter { !["TUN_IFACE", "TUN_CONFLICT", "SSH_IDENTITY"].contains($0) && a[$0] != b[$0] }
             .map { "\($0): \(a[$0] ?? "") -> \(b[$0] ?? "")" }
         return (saved, changed, merged)
     }
@@ -250,6 +254,9 @@ enum MCPServer {
         guard effective(conf).ok else { return "INVALID: " + effective(conf).text }
         let (saved, changed, merged) = roundTrip(conf)
         let e = effective(merged)
+        if lines(e.text)["TUN_CONFLICT"] == "1" {
+            return "INVALID: multiple utun interfaces match this TUN address and mask. Stop the extra TUN app or give it a different address."
+        }
         if !changed.isEmpty {
             return "INVALID: this draft cannot be applied as written:\n" + changed.joined(separator: "\n")
         }

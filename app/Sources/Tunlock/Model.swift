@@ -418,6 +418,7 @@ final class StatusModel: ObservableObject {
         switch reason {
         case "sleep": return L("The Mac is going to sleep. The exit is checked again after wake.",
                                "Mac засыпает. После пробуждения выход проверится заново.")
+        case "tun_ambiguous": return tunConflictMessage()
         case "no_tun":
             if TunConfig.loadInstalled()?.builtinTun == true {
                 if s["upstream"] == "ssh", s["ssh"] != "up" {

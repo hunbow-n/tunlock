@@ -326,8 +326,8 @@ struct TunConfig: Equatable {
         let tmp = NSTemporaryDirectory() + "tunlock-check-\(UUID().uuidString).conf"
         do { try render().write(toFile: tmp, atomically: true, encoding: .utf8) } catch { return error.localizedDescription }
         defer { try? FileManager.default.removeItem(atPath: tmp) }
-        let r = await run("/bin/bash", [Paths.bundledCLI, "render-rules", "block"], env: ["TUNLOCK_CONF": tmp])
-        if r.ok { return nil }
+        let r = await run("/bin/bash", [Paths.bundledCLI, "config"], env: ["TUNLOCK_CONF": tmp])
+        if r.ok { return r.output.split(separator: "\n").contains("TUN_CONFLICT=1") ? tunConflictMessage() : nil }
         return r.output.replacingOccurrences(of: "tunlock: ", with: "").replacingOccurrences(of: tmp + ":", with: "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
@@ -363,24 +363,35 @@ func looksLikeIPv4(_ s: String) -> Bool {
 /// address can never reveal the direct IP. Blocking; call off the main thread.
 enum ExitProbe: Equatable {
     case notTun
+    case ambiguousTun
     case noAnswer
-    case seen(ip: String, country: String)
+    case seen(ip: String, country: String, interface: String)
 }
 
-func probeExit(tunAddr: String) -> ExitProbe {
-    guard let tun = tunInterfaces().first(where: { $0.address == clean(tunAddr) }) else { return .notTun }
+func tunConflictMessage() -> String {
+    L("Multiple utun interfaces match these settings. Stop the extra TUN app or give it a different address.",
+      "Настройкам соответствуют несколько utun. Остановите лишнее TUN-приложение или задайте ему другой адрес.")
+}
+
+func probeExit(tunAddr: String, tunMask: String) -> ExitProbe {
+    let address = clean(tunAddr), mask = clean(tunMask)
+    let candidates = matchingTunInterfaces(tunInterfaces(), address: address, mask: mask)
+    guard candidates.count <= 1 else { return .ambiguousTun }
+    guard let tun = candidates.first else { return .notTun }
     let r = cloudflareTrace("https://1.1.1.1/cdn-cgi/trace", interface: tun.name)
-    return r.ip.isEmpty ? .noAnswer : .seen(ip: r.ip, country: r.country)
+    let current = matchingTunInterfaces(tunInterfaces(), address: address, mask: mask)
+    guard current.count <= 1 else { return .ambiguousTun }
+    guard current.first == tun, !r.ip.isEmpty else { return .noAnswer }
+    return .seen(ip: r.ip, country: r.country, interface: tun.name)
 }
 
 /// AI services behind Cloudflare: what address each of them sees through the
 /// TUN interface. A TUN app's routing rules may send them another way than the probe.
 let aiHosts = ["claude.ai", "api.anthropic.com", "chatgpt.com"]
 
-func probeAIHosts(tunAddr: String) -> [(host: String, ip: String, country: String)] {
-    guard let tun = tunInterfaces().first(where: { $0.address == clean(tunAddr) }) else { return [] }
-    return aiHosts.map { host in
-        let r = cloudflareTrace("https://\(host)/cdn-cgi/trace", interface: tun.name)
+func probeAIHosts(interface: String) -> [(host: String, ip: String, country: String)] {
+    aiHosts.map { host in
+        let r = cloudflareTrace("https://\(host)/cdn-cgi/trace", interface: interface)
         return (host, r.ip, r.country)
     }
 }

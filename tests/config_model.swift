@@ -13,6 +13,16 @@ enum ConfigModelTests {
     static func main() {
         var c = TunConfig()
         c.vpsIP = "203.0.113.10"; c.tunAddr = "10.20.0.1"; c.tunMask = "0xfffffffc"
+        let first = TunInterface(name: "utun7", address: c.tunAddr, mask: c.tunMask)
+        let second = TunInterface(name: "utun8", address: c.tunAddr, mask: c.tunMask)
+        let otherMask = TunInterface(name: "utun9", address: c.tunAddr, mask: "0xffffff00")
+        let interfaces = [first, second, otherMask]
+        check("TUN address and mask can still be ambiguous",
+              matchingTunInterfaces(interfaces, address: c.tunAddr, mask: c.tunMask) == [first, second])
+        check("an explicit mask disambiguates different subnets",
+              matchingTunInterfaces(interfaces, address: c.tunAddr, mask: otherMask.mask) == [otherMask])
+        check("legacy address-only settings consider every matching interface",
+              matchingTunInterfaces(interfaces, address: c.tunAddr, mask: "") == interfaces)
         c.exitMode = .both
         check("'IP and country' stays chosen while the country is empty", c.exitMode == .both)
         c.expectedCountry = "nl"

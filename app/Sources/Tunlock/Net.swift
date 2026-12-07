@@ -8,6 +8,14 @@ struct TunInterface: Hashable, Identifiable {
     let mask: String  // as ifconfig prints it, e.g. 0xfffffffc
     var id: String { name }
     var prefix: Int { Int(UInt32(mask.dropFirst(2), radix: 16)?.nonzeroBitCount ?? 0) }
+    var selectionKey: String { address + "|" + mask }
+}
+
+func matchingTunInterfaces(_ interfaces: [TunInterface], address: String, mask: String) -> [TunInterface] {
+    var seen = Set<String>()
+    return interfaces.filter {
+        $0.address == address && (mask.isEmpty || $0.mask == mask) && seen.insert($0.name).inserted
+    }
 }
 
 private func walkInterfaces(_ body: (ifaddrs) -> Void) {
