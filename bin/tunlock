@@ -262,17 +262,15 @@ parse_forward() {
 
 # awk reads netstat to the end: exiting early can SIGPIPE netstat, and with
 # pipefail that ends the guard (#45).
-physical_iface() {
-  netstat -rn -f inet | awk '$1 == "default" && $4 ~ /^en[0-9]+$/ && !n++ { print $4 }'
+physical_route() {
+  netstat -rn -f inet | awk '$1 == "default" && $4 ~ /^en[0-9]+$/ && !n++ { print $4, $2 }'
 }
+
+physical_iface() { physical_route | cut -d ' ' -f 1; }
 
 # Tests feed a recorded ifconfig output through TUNLOCK_TEST_IFCONFIG.
 ifconfig_dump() {
   if [[ -n ${TUNLOCK_TEST_IFCONFIG:-} ]]; then cat "$TUNLOCK_TEST_IFCONFIG"; else ifconfig -a; fi
-}
-
-physical_gateway() {
-  netstat -rn -f inet | awk '$1 == "default" && $4 ~ /^en[0-9]+$/ && !n++ { print $2 }'
 }
 
 # The utun number changes between connects, so find it by its address.
@@ -706,8 +704,7 @@ route_info() {
 # $RUN_DIR/routes and are the only ones ever removed.
 sync_bypass_routes() {
   local phys gw src net rec keep='' cur_if cur_gw cur_src
-  phys=$(physical_iface)
-  gw=$(physical_gateway)
+  read -r phys gw <<< "$1"
   src=''
   if [[ -n $phys ]]; then
     src=$(ifconfig "$phys" 2>/dev/null | awk '$1 == "inet" && !ip { ip = $2 } END { print ip }') || src=''
@@ -798,7 +795,7 @@ cmd_cleanup() {
   load_config
   BYPASS_LIST=() DNS_DOMAINS=() DNS_SERVERS=()
   mkdir -p "$RUN_DIR"
-  sync_bypass_routes
+  sync_bypass_routes "$(physical_route)"
   sync_resolvers
 }
 
@@ -1026,9 +1023,19 @@ guard_tick() {
   checks_take
   G_ERROR=''
   G_WARNING=''
-  G_PHYS=$(physical_iface)
+  local route network network_changed=0
+  route=$(physical_route)
+  G_PHYS=${route%% *}
+  network=${route/ / via }
+  # A new gateway can keep the same en0 and utun while changing the exit.
+  if [[ $network != "$G_NET" && $G_EGRESS_OK == 1 ]]; then
+    log "network: ${G_NET:-none} -> ${network:-none}, re-verifying egress"
+    G_EGRESS_OK=0 G_EGRESS_CHECK=pending G_EGRESS_MISSES=0 G_PROBE_AT=0
+    network_changed=1
+  fi
+  G_NET=$network
   # Exceptions hold in both modes, so the LAN works the same either way.
-  sync_bypass_routes
+  sync_bypass_routes "$route"
   sync_resolvers
   if [[ $UPSTREAM == proxy ]]; then G_SSH=none
   elif ssh_up; then G_SSH=up
@@ -1174,7 +1181,7 @@ guard_tick() {
   fi
   [[ -n $G_WARNING || -z $G_SVC_WARN ]] || G_WARNING=$G_SVC_WARN
 
-  local loc='' aw='' probe_start probe_end pid
+  local loc='' aw='' was='' probe_start probe_end pid
   if [[ -n $G_TUN && $rules_ok == 1 && $G_ARMED == 1 && $sleeping == 0 ]]; then
     local interval=$PROBE_INTERVAL
     [[ $G_EGRESS_OK == 1 && $G_EGRESS_MISSES == 0 ]] || interval=3
@@ -1200,15 +1207,16 @@ guard_tick() {
     fi
     [[ $loc =~ ^[A-Z]{2}$ ]] || loc=''
     [[ -z $ip ]] || G_EGRESS_COUNTRY=$loc
+    [[ -z $ip || -z $G_EGRESS_IP || $ip == "$G_EGRESS_IP" ]] || was=", previously $G_EGRESS_IP"
     if egress_matches "$ip" "$loc"; then
       if [[ $G_EGRESS_OK == 1 && $ip == "$G_EGRESS_IP" ]]; then
         (( G_EGRESS_MISSES == 0 )) || log "egress answers again after $G_EGRESS_MISSES missed check(s)"
       else
-        log "egress verified: $ip${loc:+ ($loc)} via $G_TUN$aw"
+        log "egress verified: $ip${loc:+ ($loc)} via $G_TUN$was$aw"
       fi
       G_EGRESS_OK=1 G_EGRESS_IP=$ip G_EGRESS_AT=$now G_EGRESS_CHECK=ok G_EGRESS_MISSES=0
     elif [[ -n $ip ]]; then
-      log "egress MISMATCH: got $ip${loc:+ ($loc)}, expected $(expected_desc); tunnel closed$aw"
+      log "egress MISMATCH: got $ip${loc:+ ($loc)}, expected $(expected_desc)$was; tunnel closed$aw"
       G_EGRESS_OK=0 G_EGRESS_IP=$ip G_EGRESS_AT=$now G_EGRESS_CHECK=mismatch G_EGRESS_MISSES=0
     elif [[ $G_EGRESS_OK == 1 ]] && (( G_WAKE_AT == 0 && G_EGRESS_MISSES + 1 < EGRESS_MISS_LIMIT )); then
       # A verified exit that misses one answer is most likely slow, not
@@ -1218,8 +1226,8 @@ guard_tick() {
       G_EGRESS_MISSES=$((G_EGRESS_MISSES + 1)) G_PROBE_MISSED=1
       log "egress check got no answer ($G_EGRESS_MISSES of $EGRESS_MISS_LIMIT): tunnel kept open, checking again"
     else
-      # After wake the first silence is logged too: the exit was not verified before it.
-      if [[ $G_EGRESS_OK == 1 ]] || { (( G_WAKE_AT > 0 )) && [[ $G_EGRESS_CHECK != no_answer ]]; }; then
+      # After a network change or wake, log the first silence with the tunnel already closed.
+      if (( network_changed )) || [[ $G_EGRESS_OK == 1 ]] || { (( G_WAKE_AT > 0 )) && [[ $G_EGRESS_CHECK != no_answer ]]; }; then
         log "egress check got no answer: tunnel closed until verified$aw"
       fi
       G_EGRESS_OK=0 G_EGRESS_CHECK=no_answer G_EGRESS_MISSES=0
@@ -1250,7 +1258,7 @@ guard_init() {
   chmod 755 "$STATE_DIR" "$RUN_DIR"
   G_MODE='' G_PHASE='' G_TUN='' G_SSH='' G_EGRESS_IP='' G_EGRESS_OK=0 G_EGRESS_AT=0 G_EGRESS_CHECK=pending
   G_PF_ENABLED=0 G_PF_RULES=0 G_PF_REACHABLE=- G_ERROR='' G_APPLIED='' G_PROBE_AT=0 G_LAST_TICK=0
-  G_ENTRY=unknown G_ENTRY_AT=0 G_SLEEPING=0 G_WARNING='' G_PHYS='' G_EGRESS_COUNTRY='' G_ACK_NEXT='' G_CONFLICT=''
+  G_ENTRY=unknown G_ENTRY_AT=0 G_SLEEPING=0 G_WARNING='' G_PHYS='' G_NET='' G_EGRESS_COUNTRY='' G_ACK_NEXT='' G_CONFLICT=''
   G_SVC_AT=0 G_SVC_LEFT=3 G_SVC_CHECK_AT=0 G_SVC_WARN='' G_SVC_HELD='' G_AI_CLOSED=0 G_AI_WARNED='' G_WAKE_AT=0
   G_EGRESS_MISSES=0 G_PROBE_MISSED=0
   # tunlock-sleepwatch signals a sleep request: it cuts the pause between

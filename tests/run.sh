@@ -417,6 +417,53 @@ expect_eq "sleep: an unseen sleep closes the tunnel on wake until the exit is ch
   "probe 0 1 1 no-mark"
 rm -rf "$STUB" "$clock_stubs"
 
+# Another Wi-Fi on the same en0: the exit is checked at once, and the log names the IP it changed from.
+guard_setup
+clock_stubs=$(mktemp -d); cp "$STUBS"/* "$clock_stubs/"
+printf '#!/bin/bash\nif [[ $1 == +%%s ]]; then cat "$STUB/clock"; else exec /bin/date "$@"; fi\n' > "$clock_stubs/date"; chmod +x "$clock_stubs/date"
+date +%s > "$STUB/clock"
+cat > "$hook" <<'EOF'
+#!/bin/bash
+case $1 in
+  0)
+    echo "$(($(cat "$STUB/clock") + 1))" > "$STUB/clock"
+    echo 192.168.50.1 > "$STUB/gateway"
+    echo 192.0.2.55 > "$STUB/egress"
+    ;;
+  1)
+    echo "$(($(cat "$STUB/clock") + 3))" > "$STUB/clock"
+    echo 203.0.113.10 > "$STUB/egress"
+    ;;
+esac
+EOF
+STUBS=$clock_stubs gt 3 "$hook"
+expect_eq "network: a gateway change re-checks the exit even one second after the previous probe" \
+  "$(grep -c 'network: en0 via 192.168.1.1 -> en0 via 192.168.50.1, re-verifying egress' "$STUB/guard.log") \
+$(grep -c 'network:' "$STUB/guard.log") $(grep -cE 'egress MISMATCH: got 192\.0\.2\.55 \(NL\), expected .*, previously 203\.0\.113\.10; tunnel closed' "$STUB/guard.log") \
+$(grep -c 'egress verified: 203.0.113.10 (NL) via utun7, previously 192.0.2.55' "$STUB/guard.log") $(st phase) $(st egress_ok)" \
+  "1 1 1 1 open 1"
+expect_eq "network: PF confirms the probe phase before the new exit check returns" \
+  "$(awk '/network: / { changed=1 } changed && /pf: phase probe/ { closed=1 } /egress MISMATCH/ { print closed+0; exit }' "$STUB/guard.log")" "1"
+rm -rf "$STUB"
+
+guard_setup
+printf 'UPSTREAM=proxy\nPROXY_HOST=198.51.100.20\nPROXY_PORT=8388\nTUN_ADDR=10.20.0.1\n' > "$STUB/conf"
+date +%s > "$STUB/clock"
+cat > "$hook" <<'EOF'
+#!/bin/bash
+if [[ $1 == 0 ]]; then
+  echo "$(($(cat "$STUB/clock") + 1))" > "$STUB/clock"
+  echo en1 > "$STUB/physical_iface"
+  rm -f "$STUB/egress"
+fi
+EOF
+echo 198.51.100.20 > "$STUB/egress"
+STUBS=$clock_stubs gt 2 "$hook"
+expect_eq "network: an interface change closes a verified proxy tunnel even when the new probe times out" \
+  "$(st phase) $(st egress_check) $(grep -c 'network: en0 via 192.168.1.1 -> en1 via 192.168.1.1' "$STUB/guard.log") $(grep -c 'egress check got no answer: tunnel closed' "$STUB/guard.log")" \
+  "probe no_answer 1 1"
+rm -rf "$STUB" "$clock_stubs"
+
 # Block reasons: one code from the guard, the same order as the verdict
 reason() { TUNLOCK_CONF=$STUB/conf TUNLOCK_RUN_DIR=$STUB/run $T status --porcelain | awk -F= '$1 == "reason" { print $2 }'; }
 human() { TUNLOCK_CONF=$STUB/conf TUNLOCK_RUN_DIR=$STUB/run $T status 2>&1 || true; }

@@ -71,6 +71,8 @@ func describeLogLine(_ line: String, id: Int, today: String) -> LogEvent? {
         return ev("moon.zzz.fill", .secondary, L("Mac woke up: checking the exit again", "Mac проснулся: проверяю выход заново"))
     case msg == "sleepwatch: macOS reported wake":
         return ev("moon.zzz.fill", .secondary, L("macOS reported wake", "macOS сообщила о пробуждении"))
+    case msg.hasPrefix("network:"):
+        return ev("wifi.exclamationmark", .secondary, L("Network changed: checking the exit again", "Сеть сменилась: проверяю выход заново"))
     case msg.hasPrefix("guard tick gap:"):
         return ev("clock.badge.exclamationmark", .secondary, L("Guard resumed after a pause: checking the exit again", "Сторож возобновил работу после паузы: проверяю выход заново"))
     case msg.hasPrefix("tun:") && msg.hasSuffix("gone"):
@@ -100,8 +102,7 @@ func describeLogLine(_ line: String, id: Int, today: String) -> LogEvent? {
 
 struct ActivityView: View {
     @EnvironmentObject var model: StatusModel
-    @State private var events: [LogEvent]? = readGuardLog()
-    private let timer = Timer.publish(every: 3, on: .main, in: .common).autoconnect()
+    @State private var events: [LogEvent]?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -136,7 +137,12 @@ struct ActivityView: View {
             }
         }
         .padding(16)
-        .onReceive(timer) { _ in events = readGuardLog() }
+        .task {
+            while !Task.isCancelled {
+                events = readGuardLog()
+                try? await Task.sleep(nanoseconds: 3_000_000_000)
+            }
+        }
     }
 }
 

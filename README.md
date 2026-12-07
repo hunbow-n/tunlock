@@ -72,7 +72,15 @@ on every network change:
 
 Every phase ends in `block drop quick all`. The guard returns to `probe` and
 closes the tunnel when any of these happens: the exit IP differs, three checks
-in a row get no answer, SSH goes down, or the Mac wakes from sleep.
+in a row get no answer, SSH goes down, the TUN interface changes, or the Mac
+wakes from sleep. When the physical interface or IPv4 default gateway changes, the
+guard closes the tunnel and checks the exit again in the same tick.
+
+Without a local network event, a responsive exit is checked within the usual
+`PROBE_INTERVAL` (30 s by default), plus the guard's tick and the time for the
+check itself. An IP change that reverses between two checks can go unnoticed.
+Traffic still follows the TUN interface. A smaller `PROBE_INTERVAL` (minimum
+5 s) narrows this window and sends HTTPS checks more often.
 
 **What makes the status trustworthy:**
 
@@ -131,8 +139,8 @@ cp -R build/Tunlock.app /Applications/ && open /Applications/Tunlock.app
 - **Exit tab.** Decide what counts as your exit: the exact IP (strictest), a
   country (for rotating proxies), or both. **Check the exit now** shows the IP
   and country, and one click pins them.
-- **Activity tab.** What the background service did, in plain words: exit
-  verified, foreign exit, Mac woke up, SSH dropped. The leak test is here too.
+- **Activity tab.** New events appear while the tab is open, including network
+  changes, exit checks, wake events, and SSH disconnects. The leak test is here too.
 - **When the exit changes**, the menu says where to, keeps the internet closed
   and offers **Pin…**, but only for when you changed the server yourself.
 - **Notifications** tell you when the internet closes and when protection
