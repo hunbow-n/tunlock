@@ -135,6 +135,48 @@ grep -q 'on utun7 inet from 10.20.0.1 to any' "$STUB/anchor" && grep -q 'label "
 expect_eq "guard: connections reset once after rules are in place" "$(wc -l < "$STUB/states.log" | tr -d ' ')" "1"
 rm -rf "$STUB"
 
+guard_setup
+# Exercise an existing address-only config as the interfaces come and go.
+sed -i '' '/^TUN_MASK=/d' "$STUB/conf"
+sed -n '/^utun7:/,$p' "$F/ifconfig.txt" | sed 's/^utun7:/utun8:/' > "$STUB/second_utun"
+cat > "$hook" <<'HOOK'
+#!/bin/bash
+case $1 in
+  0) cat "$STUB/second_utun" >> "$STUB/ifconfig.txt" ;;
+  1) grep -E '^(phase|reason|egress_ok|tun)=' "$STUB/run/state" > "$STUB/conflict"
+     cp "$STUB/anchor" "$STUB/conflict_rules"
+     cp "$STUB/second_utun" "$STUB/ifconfig.txt"
+     rm "$STUB/egress" ;;
+  2) grep -E '^(phase|egress_ok|tun)=' "$STUB/run/state" > "$STUB/recovery"
+     echo 203.0.113.10 > "$STUB/egress"
+     printf '%s:%s\n' 00000000000000000000000000000085 "$(id -u)" > "$STUB/run/check.take" ;;
+esac
+HOOK
+# Feed the final tick a completed request scan so its probe is independent of
+# how long the preceding ticks took.
+gt 4 "$hook"
+expect_eq "guard: a duplicate utun closes an already verified tunnel" \
+  "$(paste -sd ' ' "$STUB/conflict")" "phase=block tun= egress_ok=0 reason=tun_ambiguous"
+[[ -s $STUB/conflict_rules ]] && ! grep -Eq 'pass.*on utun' "$STUB/conflict_rules" \
+  && ok "guard: conflict leaves no tunnel pass rule" || ko "guard: conflict leaves no tunnel pass rule"
+expect_eq "guard: the remaining utun stays closed until it is verified" \
+  "$(paste -sd ' ' "$STUB/recovery")" "phase=probe tun=utun8 egress_ok=0"
+expect_eq "guard: recovery verifies and opens only the remaining utun" \
+  "$(st phase) $(st tun) $(awk '{ for (i=1;i<=NF;i++) if ($i=="--interface") print $(i+1) }' "$STUB/probe_calls" | paste -sd ' ' -)" \
+  "open utun8 if!utun7 if!utun8 if!utun8"
+rm -rf "$STUB"
+
+guard_setup
+sed 's/^utun7:/utun8:/' "$F/ifconfig.txt" > "$STUB/probe_ifconfig"
+sed -n '/^utun7:/,$p' "$F/ifconfig.txt" >> "$STUB/probe_ifconfig"
+gt 1
+expect_eq "guard: a matching probe cannot open the tunnel if a collision appears during the request" \
+  "$(st phase) $(st reason) $(st egress_ok)" "block tun_ambiguous 0"
+expect_eq "config: a conflict identifies no interface" \
+  "$(TUNLOCK_CONF=$STUB/conf TUNLOCK_TEST_IFCONFIG=$STUB/ifconfig.txt $T config | grep '^TUN_\(IFACE\|CONFLICT\)=' | paste -sd ' ' -)" \
+  "TUN_IFACE= TUN_CONFLICT=1"
+rm -rf "$STUB"
+
 guard_setup; : > "$STUB/netstat_slow"; gt 2
 expect_eq "guard: survives netstat writing after awk has its line (#45)" "$(st phase) $(st egress_ok)" "open 1"
 rm -rf "$STUB"
@@ -1090,6 +1132,7 @@ exit 0
 STUB
 cat > "$LTS/ifconfig" <<'STUB'
 #!/bin/bash
+if [[ ${1:-} == -a ]]; then exec cat tests/fixtures/ifconfig.txt; fi
 echo "  inet 192.168.1.45 netmask 0xffffff00"
 [[ -e $STUB/has6 ]] && echo "  inet6 2001:db8::5 prefixlen 64 autoconf secured"
 exit 0

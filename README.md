@@ -265,6 +265,11 @@ The app writes `/usr/local/etc/tunlock.conf`. You can also edit it by hand; see
 All addresses are IPv4 literals: DNS is blocked outside the tunnel, so names
 could not be resolved to reconnect.
 
+If several `utun` interfaces match the configured address and mask, Tunlock
+keeps protected traffic blocked and reports the conflict. Stop the extra TUN
+app or give it a different address. When only one interface matches, Tunlock
+checks its exit again before reopening the tunnel.
+
 The SSH forward is kept up by a background job. After a dropped connection the
 next attempt waits a little longer each time (up to a minute), so an entry that
 blinks or rate limits new connections is not hit by a retry storm. The guard

@@ -1,6 +1,8 @@
 #!/bin/bash
 # Answers the egress probe with $STUB/egress, or times out.
 # A slow exit: waits $STUB/probe_delay seconds and marks $STUB/probing.
+printf '%s\n' "$*" >> "$STUB/probe_calls"
+if [[ -f $STUB/probe_ifconfig ]]; then cp "$STUB/probe_ifconfig" "$STUB/ifconfig.txt"; fi
 if [[ -s $STUB/probe_delay ]]; then touch "$STUB/probing"; sleep "$(cat "$STUB/probe_delay")"; fi
 [[ -s $STUB/egress ]] || exit 28
 echo "ip=$(cat "$STUB/egress")"

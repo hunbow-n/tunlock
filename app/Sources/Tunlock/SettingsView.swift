@@ -206,7 +206,9 @@ struct SettingsView: View {
     @ViewBuilder
     private var tunSummary: some View {
         let app = config.tunService.isEmpty ? "" : config.tunService + " · "
-        if let t = tuns.first(where: { $0.address == clean(config.tunAddr) }) {
+        if selectedTuns.count > 1 {
+            Label(tunConflictMessage(), systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+        } else if let t = selectedTuns.first {
             Label(app + "\(t.name) · \(t.address)", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
         } else {
             Label(app + clean(config.tunAddr) + L(": not up, turn it on", ": не поднят, включите его"), systemImage: "moon.fill")
@@ -435,11 +437,20 @@ struct SettingsView: View {
                 }
             }
             HStack {
+                let choices = Dictionary(grouping: tuns, by: \.selectionKey)
                 Picker(L("TUN app's interface", "Интерфейс TUN-приложения"), selection: tunSelection) {
                     Text(L("Choose…", "Выберите…")).tag("")
-                    ForEach(tuns) { t in Text("\(t.name) · \(t.address)/\(t.prefix)").tag(t.address + "|" + t.mask) }
-                    if !config.tunAddr.isEmpty, !tuns.contains(where: { $0.address == config.tunAddr }) {
-                        Text("\(config.tunAddr) " + L("(not up now)", "(сейчас не поднят)")).tag(config.tunAddr + "|" + config.tunMask)
+                    ForEach(choices.keys.sorted(), id: \.self) { key in
+                        if let group = choices[key], let first = group.first {
+                            let names = Set(group.map(\.name)).sorted().joined(separator: ", ")
+                            Text("\(names) · \(first.address)/\(first.prefix)").tag(key)
+                        }
+                    }
+                    let key = tunSelection.wrappedValue
+                    if !key.isEmpty, choices[key] == nil {
+                        let names = selectedTuns.map(\.name).joined(separator: ", ")
+                        Text(names.isEmpty ? "\(config.tunAddr) " + L("(not up now)", "(сейчас не поднят)")
+                             : "\(names) · \(config.tunAddr)").tag(key)
                     }
                 }
                 Button {
@@ -447,10 +458,9 @@ struct SettingsView: View {
                 } label: { Image(systemName: "arrow.clockwise") }
                     .help(L("Rescan interfaces", "Найти интерфейсы заново"))
             }
-            .onAppear { if config.tunAddr.isEmpty { rescanTuns() } }
-            // Until an interface is chosen, keep looking: turning the TUN app on is enough.
+            .onAppear { rescanTuns() }
             .onReceive(Timer.publish(every: 2, on: .main, in: .common).autoconnect()) { _ in
-                if config.tunAddr.isEmpty { rescanTuns() }
+                rescanTuns()
             }
             }
             if config.builtinTun { builtinTunStatus } else { tunStatus }
@@ -650,6 +660,9 @@ struct SettingsView: View {
             if config.builtinTun { return (L("Enter the TUN address", "Укажите адрес TUN"), .connection) }
             return (L("Turn the TUN app on in TUN mode and confirm its interface", "Включите TUN-приложение в режиме TUN и подтвердите его интерфейс"), .connection)
         }
+        if !config.builtinTun, selectedTuns.count > 1 {
+            return (tunConflictMessage(), .connection)
+        }
         if config.exitMode != .ip, config.expectedCountry.count != 2 {
             return (L("Enter the exit's two-letter country code", "Укажите двухбуквенный код страны выхода"), .exit)
         }
@@ -691,7 +704,10 @@ struct SettingsView: View {
     @ViewBuilder
     private var tunStatus: some View {
         let app = config.tunService.isEmpty ? L("your TUN app", "TUN-приложение") : config.tunService
-        if let t = tuns.first(where: { $0.address == config.tunAddr }) {
+        if selectedTuns.count > 1 {
+            Label(tunConflictMessage(), systemImage: "exclamationmark.triangle.fill")
+                .font(.callout).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+        } else if let t = selectedTuns.first {
             Label(L("Using \(t.name) · \(t.address)", "Используется \(t.name) · \(t.address)"), systemImage: "checkmark.circle.fill")
                 .font(.callout).foregroundStyle(.green)
         } else if tuns.isEmpty {
@@ -721,7 +737,11 @@ struct SettingsView: View {
     }
 
     /// Only refreshes the list; choosing stays with the user (see tunStatus).
-    private func rescanTuns() { tuns = tunInterfaces() }
+    private func rescanTuns() {
+        let previous = selectedTuns
+        tuns = tunInterfaces()
+        if selectedTuns != previous { resetCheck() }
+    }
 
     private var bottomBar: some View {
         HStack(alignment: .center) {
@@ -753,14 +773,19 @@ struct SettingsView: View {
 
     // MARK: helpers
 
+    private var selectedTuns: [TunInterface] {
+        matchingTunInterfaces(tuns, address: clean(config.tunAddr), mask: clean(config.tunMask))
+    }
+
     private var tunSelection: Binding<String> {
         Binding(
             get: { config.tunAddr.isEmpty ? "" : config.tunAddr + "|" + config.tunMask },
             set: { value in
                 let parts = value.split(separator: "|", omittingEmptySubsequences: false).map(String.init)
-                if (parts.first ?? "") != config.tunAddr { resetCheck() }  // a check of the old tunnel means nothing now
-                config.tunAddr = parts.first ?? ""
-                config.tunMask = parts.count > 1 ? parts[1] : ""
+                let address = parts.first ?? "", mask = parts.count > 1 ? parts[1] : ""
+                if address != config.tunAddr || mask != config.tunMask { resetCheck() }
+                config.tunAddr = address
+                config.tunMask = mask
             })
     }
 
@@ -827,11 +852,11 @@ struct SettingsView: View {
         let c = config, token = UUID()
         checkToken = token
         Task {
-            let result = await Task.detached { probeExit(tunAddr: c.tunAddr) }.value
-            guard token == checkToken, clean(config.tunAddr) == clean(c.tunAddr) else { return }
-            if case .seen = result {
+            let result = await Task.detached { probeExit(tunAddr: c.tunAddr, tunMask: c.tunMask) }.value
+            guard token == checkToken, config.tunAddr == c.tunAddr, config.tunMask == c.tunMask else { return }
+            if case .seen(_, _, let interface) = result {
                 Task {
-                    let ai = await Task.detached { probeAIHosts(tunAddr: c.tunAddr) }.value
+                    let ai = await Task.detached { probeAIHosts(interface: interface) }.value
                     if token == checkToken { aiSeen = ai }
                 }
             }
@@ -839,9 +864,11 @@ struct SettingsView: View {
             case .notTun:
                 ipCheck = .failed(L("\(clean(c.tunAddr)) is not a TUN interface right now: turn the TUN app on",
                                     "\(clean(c.tunAddr)) сейчас не TUN-интерфейс: включите TUN-приложение"))
+            case .ambiguousTun:
+                ipCheck = .failed(tunConflictMessage())
             case .noAnswer:
                 ipCheck = .failed(L("No answer through the tunnel", "Нет ответа через туннель"))
-            case .seen(let ip, let loc):
+            case .seen(let ip, let loc, _):
                 seenIP = ip
                 seenCountry = loc
                 let seen = "\(ip) \(flagEmoji(loc)) \(countryName(loc))"
