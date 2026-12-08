@@ -40,7 +40,7 @@ is_port() { [[ $1 =~ ^[0-9]{1,5}$ ]] && (( $1 >= 1 && $1 <= 65535 )); }
 
 # ---------------------------------------------------------------- config
 
-CONFIG_KEYS='UPSTREAM PROXY_HOST PROXY_PORT VPS_IP SSH_HOST SSH_PORT SSH_USER SSH_IDENTITY SSH_FORWARD JUMP_HOST JUMP_USER JUMP_PORT BYPASS_NETS BYPASS_DNS AI_NETS TUN_ADDR TUN_MASK TUN_SERVICE TUN_ENGINE SINGBOX_OUTBOUND EXPECTED_EGRESS EXPECTED_COUNTRY PROBE_URL PROBE_INTERVAL PF_ANCHOR'
+CONFIG_KEYS='UPSTREAM PROXY_HOST PROXY_PORT VPS_IP SSH_HOST SSH_PORT SSH_USER SSH_IDENTITY SSH_FORWARD JUMP_HOST JUMP_USER JUMP_PORT BYPASS_NETS BYPASS_DNS AI_NETS TUN_ADDR TUN_MASK TUN_SERVICE TUN_ENGINE SINGBOX_OUTBOUND EXPECTED_EGRESS EXPECTED_COUNTRY PROBE_URL PROBE_INTERVAL PF_ANCHOR RUN_LOCALE RUN_TIMEZONE RUN_BY_COUNTRY RUN_COUNTRY_LOCALES RUN_COUNTRY_TIMEZONES'
 
 # Parse KEY=value lines without sourcing: the guard runs as root.
 load_config() {
@@ -62,6 +62,7 @@ load_config() {
 
   : "${UPSTREAM:=ssh}" "${PROBE_URL:=https://1.1.1.1/cdn-cgi/trace}" "${PROBE_INTERVAL:=30}"
   : "${PF_ANCHOR:=com.apple/000.tunlock}"
+  [[ -z $RUN_BY_COUNTRY || $RUN_BY_COUNTRY == yes || $RUN_BY_COUNTRY == no ]] || die "RUN_BY_COUNTRY must be yes or no"
   is_ipv4 "$TUN_ADDR" || die "TUN_ADDR must be the IPv4 address of your TUN interface"
 
   # Two ways the TUN client reaches the outside:
@@ -1821,34 +1822,63 @@ entry_desc() {
   esac
 }
 
-# tunlock run [--timeout N] -- command [args]: start the command as you,
-# only after the guard verified the exit for this very request. Exit 125
+# Start the command as you only after a fresh exit check for this request. Exit 125
 # when tunlock refuses, 126/127 when the command cannot run, otherwise the
 # command's own status (it replaces this process: same pid, tty, signals).
 RUN_REFUSED=125
+RUN_USAGE='tunlock run [--quiet] [--timeout SECONDS] [--locale LOCALE] [--timezone IANA_ZONE] -- command [args]'
+run_locales() { LC_ALL=C /usr/bin/locale -a; }
+run_has_value() { [[ -n $1 && $1 != *$'\n'* ]] && grep -Fxq -- "$1" <<< "$2"; }
+run_valid_timezone() {
+  [[ $1 =~ ^[A-Za-z0-9_+-]+(/[A-Za-z0-9_+-]+)*$ &&
+     -f /usr/share/zoneinfo/$1 && $(head -c 4 "/usr/share/zoneinfo/$1") == TZif ]]
+}
+run_country_setting() {
+  awk -v prefix="$1=" '{
+    for (i = 1; i <= NF; i++) {
+      if (index($i, prefix) != 1) continue
+      print substr($i, length(prefix) + 1)
+      exit
+    }
+  }' <<< "$2"
+}
+
 cmd_run() {
-  local timeout=30 quiet=0
+  local timeout=30 quiet=0 run_locale='' run_tz=''
   while (( $# )); do
     case $1 in
       -q | --quiet) quiet=1; shift ;;
       --timeout) [[ ${2:-} =~ ^[0-9]{1,4}$ ]] || { echo "tunlock run: --timeout takes seconds" >&2; return 2; }
                  timeout=$2; shift 2 ;;
+      --locale) [[ -n ${2:-} && $2 != -* ]] || { echo "tunlock run: --locale takes a locale name" >&2; return 2; }
+                run_locale=$2; shift 2 ;;
+      --timezone) [[ -n ${2:-} && $2 != -* ]] || { echo "tunlock run: --timezone takes an IANA time zone" >&2; return 2; }
+                  run_tz=$2; shift 2 ;;
       --) shift; break ;;
-      *) echo "usage: tunlock run [--quiet] [--timeout SECONDS] -- command [args]" >&2; return 2 ;;
+      *) echo "usage: $RUN_USAGE" >&2; return 2 ;;
     esac
   done
-  (( $# )) || { echo "usage: tunlock run [--quiet] [--timeout SECONDS] -- command [args]" >&2; return 2; }
+  (( $# )) || { echo "usage: $RUN_USAGE" >&2; return 2; }
   [[ $EUID != 0 ]] || { echo "tunlock run: run it as your user, without sudo" >&2; return "$RUN_REFUSED"; }
+  if [[ -n $run_locale ]] && ! run_has_value "$run_locale" "$(run_locales)"; then
+    echo "tunlock run: --locale must name an installed locale (see locale -a)" >&2
+    return 2
+  fi
+  if [[ -n $run_tz ]] && ! run_valid_timezone "$run_tz"; then
+    echo "tunlock run: --timezone must name an installed IANA time zone" >&2
+    return 2
+  fi
   local bin
   bin=$(PATH=$USER_PATH command -v -- "$1" || true)
   [[ -n $bin ]] || { echo "tunlock run: $1: command not found" >&2; return 127; }
-  load_config >/dev/null
   run_refuse() { echo "tunlock run: not started: $*" >&2; return "$RUN_REFUSED"; }
+  local me hash deadline id ans reason='' got
+  hash=$(conf_hash) || true
+  load_config >/dev/null
+  [[ -n $hash && $(conf_hash) == "$hash" ]] || { run_refuse "the configuration changed while reading it; retry"; return; }
   guard_running || { run_refuse "the guard is not running (tunlock doctor)"; return; }
   [[ -d $CHECK_DIR && -w $CHECK_DIR ]] || { run_refuse "the guard takes no checks; update and apply tunlock"; return; }
-  local me hash deadline id ans reason='' got
   me=$(id -u)
-  hash=$(conf_hash)
   deadline=$(( $(date +%s) + timeout ))
   while :; do
     id=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
@@ -1883,7 +1913,71 @@ cmd_run() {
     (( $(date +%s) < deadline )) || { run_refuse "$reason: $(reason_text "$reason")"; return; }
     sleep 1
   done
-  (( quiet )) || echo "tunlock run: exit $(run_get egress_ip) verified, starting $1" >&2
+  local country='' candidates choice locale_source=inherited tz_source=inherited
+  if (( ! quiet )) || [[ $RUN_BY_COUNTRY == yes ]]; then
+    country=$(run_get egress_country)
+  fi
+  if [[ $RUN_BY_COUNTRY == yes && ! $country =~ ^[A-Z]{2}$ ]]; then
+    locale_source='inherited: exit country unavailable'
+    tz_source=$locale_source
+  fi
+
+  if [[ -n $run_locale ]]; then
+    locale_source=--locale
+  elif [[ -n $RUN_LOCALE ]]; then
+    if run_has_value "$RUN_LOCALE" "$(run_locales)"; then
+      run_locale=$RUN_LOCALE
+      locale_source=profile
+    else
+      locale_source='inherited: RUN_LOCALE is not installed'
+    fi
+  elif [[ $RUN_BY_COUNTRY == yes && $country =~ ^[A-Z]{2}$ ]]; then
+    candidates=$(run_locales | grep -E "_${country}[.]UTF-8$") || candidates=''
+    choice=$(run_country_setting "$country" "$RUN_COUNTRY_LOCALES")
+    if run_has_value "$choice" "$candidates"; then
+      run_locale=$choice
+      locale_source="country $country, saved choice"
+    elif [[ -n $candidates ]]; then
+      locale_source="inherited: select for $country in RUN_COUNTRY_LOCALES: ${candidates//$'\n'/, }"
+    else
+      locale_source="inherited: no installed UTF-8 locale for $country"
+    fi
+  fi
+
+  if [[ -n $run_tz ]]; then
+    tz_source=--timezone
+  elif [[ -n $RUN_TIMEZONE ]]; then
+    if run_valid_timezone "$RUN_TIMEZONE"; then
+      run_tz=$RUN_TIMEZONE
+      tz_source=profile
+    else
+      tz_source='inherited: RUN_TIMEZONE is not installed'
+    fi
+  elif [[ $RUN_BY_COUNTRY == yes && $country =~ ^[A-Z]{2}$ ]]; then
+    candidates=$(awk -v country="$country" '$1 == country && !seen[$3]++ { print $3 }' /usr/share/zoneinfo/zone.tab 2>/dev/null) || candidates=''
+    choice=$(run_country_setting "$country" "$RUN_COUNTRY_TIMEZONES")
+    if run_has_value "$choice" "$candidates" && run_valid_timezone "$choice"; then
+      run_tz=$choice
+      tz_source="country $country, saved choice"
+    elif [[ $candidates == *$'\n'* ]]; then
+      tz_source="inherited: select for $country in RUN_COUNTRY_TIMEZONES: ${candidates//$'\n'/, }"
+    elif run_valid_timezone "$candidates"; then
+      run_tz=$candidates
+      tz_source="country $country, single time zone"
+    else
+      tz_source="inherited: no time zone for $country"
+    fi
+  fi
+
+  if (( ! quiet )); then
+    printf 'tunlock run: exit %s verified, country %s, profile %q, starting %q\n' \
+      "$(run_get egress_ip)" "${country:-unknown}" "$CONF" "$1" >&2
+    printf 'tunlock run: LANG=%q LC_ALL=%q (%s), TZ=%q (%s)\n' \
+      "${run_locale:-${LANG-<unset>}}" "${run_locale:-${LC_ALL-<unset>}}" "$locale_source" \
+      "${run_tz:-${TZ-<unset>}}" "$tz_source" >&2
+  fi
+  [[ -z $run_locale ]] || export LANG="$run_locale" LC_ALL="$run_locale"
+  [[ -z $run_tz ]] || export TZ="$run_tz"
   export PATH=$USER_PATH
   exec "$bin" "${@:2}"
 }
@@ -2257,7 +2351,7 @@ tunlock $VERSION: SSH tunnel keeper with a pf kill switch for macOS
   tunlock ai-clients  running AI clients that would reconnect directly once off
                       (protect / direct are the same commands)
   tunlock status      SSH, verified egress IP and pf state  [--porcelain]
-  tunlock run [--quiet] [--timeout N] -- command [args]
+  $RUN_USAGE
                       start command as you, only after a fresh check of the exit;
                       exit 125 when refused, else the command's own status
   tunlock test        live leak test (sudo)

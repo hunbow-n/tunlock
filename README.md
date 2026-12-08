@@ -401,6 +401,26 @@ the exit is lost, its traffic is blocked, not sent directly. Switching
 Tunlock off does not stop it: from then on it goes out directly, like
 everything else.
 
+For one launch, use `tunlock run --locale en_US.UTF-8 --timezone Europe/Amsterdam -- codex`.
+`--locale` accepts a name from `locale -a` and sets both `LANG` and `LC_ALL`.
+`--timezone` accepts an installed IANA time zone and sets `TZ`. Without flags,
+each setting comes from the active configuration or is inherited. Tunlock prints
+the configuration path, verified exit country, and each value and its source
+on stderr before launch.
+`--quiet` suppresses that summary. The variables apply to the command and its
+children. The client decides which settings it uses.
+
+Set `RUN_LOCALE` and `RUN_TIMEZONE` in `tunlock.conf` for fixed values. Enable
+`RUN_BY_COUNTRY=yes` to fill missing settings from the country in the fresh
+exit check. Tunlock suggests installed UTF-8 locales and inherits the locale
+until you confirm one in `RUN_COUNTRY_LOCALES`, for example
+`RUN_COUNTRY_LOCALES="CA=fr_CA.UTF-8 NL=nl_NL.UTF-8"`. It applies a country's
+single IANA time zone automatically. For multiple zones, choose one from the
+reported list in `RUN_COUNTRY_TIMEZONES`, for example
+`RUN_COUNTRY_TIMEZONES="CA=America/Toronto"`. Each unavailable setting is
+inherited with an explanation. Flags override fixed profile values. Apply
+configuration changes in the app or use the standalone installation steps below.
+
 Without the app: `sudo ./install.sh` (the first run creates the config), edit
 the config, then run `sudo ./install.sh` again. Add `--sudoers` to switch
 without a password, and `--confirm-off` to keep the password for switching off.
