@@ -421,6 +421,13 @@ reported list in `RUN_COUNTRY_TIMEZONES`, for example
 inherited with an explanation. Flags override fixed profile values. Apply
 configuration changes in the app or use the standalone installation steps below.
 
+Use **Open ChatGPT through Tunlock…** in the menu bar to review the settings
+and open the supported macOS ChatGPT app. If ChatGPT is already running,
+Tunlock asks before quitting it. Cancel keeps the existing session open.
+Tunlock checks the exit again before opening ChatGPT and asks you to review
+the launch again if the exit or settings changed. The tested ChatGPT build
+uses `TZ` and keeps its interface language when `LANG` or `LC_ALL` changes.
+
 Without the app: `sudo ./install.sh` (the first run creates the config), edit
 the config, then run `sudo ./install.sh` again. Add `--sudoers` to switch
 without a password, and `--confirm-off` to keep the password for switching off.

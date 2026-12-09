@@ -52,6 +52,13 @@ struct MenuView: View {
             } else {
                 modeSwitch
                 if let prompt = model.offPrompt { offConfirmation(prompt) }
+                Button {
+                    model.openChatGPT()
+                } label: {
+                    Label(L("Open ChatGPT through Tunlock…", "Открыть ChatGPT через Tunlock…"),
+                          systemImage: "arrow.up.forward.app")
+                }
+                .disabled(model.busy != nil || model.offPrompt != nil)
                 if !model.aiClients.isEmpty { aiClientsLine }
                 if model.keepingAwake {
                     Label(L("Mac stays awake while they run", "Mac не уснёт, пока они запущены"), systemImage: "cup.and.saucer")

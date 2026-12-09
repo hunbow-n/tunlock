@@ -627,6 +627,22 @@ run_region_case ': > "$STUB/egress_country"; printf "%s\n" RUN_BY_COUNTRY=yes RU
 expect_eq "run: with no country, uses the fixed profile zone and inherits the locale" \
   "$(cat "$STUB/run.rc") $(grep -cF 'inherited: exit country unavailable' "$STUB/run.out") $(tail -1 "$STUB/run.out")" "0 1 C|C|America/New_York"
 rm -rf "$STUB"
+run_case 'echo RUN_TIMEZONE=Europe/Amsterdam >> "$STUB/conf"' -- --timeout 5 --preview-region
+region=$(awk -F= '$1 == "region" { print $2 }' "$STUB/run.out")
+expect_eq "run: the preview reports confirmed settings and allows no command" \
+  "$(cat "$STUB/run.rc") ${#region} $(grep -cF 'timezone=Europe/Amsterdam' "$STUB/run.out")" "0 64 1"
+rm -rf "$STUB"
+run_case 'echo RUN_TIMEZONE=Europe/Amsterdam >> "$STUB/conf"' -- --timeout 5 --quiet --expect-region "$region" -- "$hook.prog" launched
+expect_eq "run: fresh checks with matching settings permit a reviewed launch" \
+  "$(cat "$STUB/run.rc") $(cat "$STUB/run.out")" "7 launched|"
+rm -rf "$STUB"
+run_case 'echo RUN_TIMEZONE=Europe/Amsterdam >> "$STUB/conf"; echo CA > "$STUB/egress_country"' -- \
+  --timeout 5 --quiet --expect-region "$region" -- "$hook.prog" must-not-launch
+expect_eq "run: changed exit refuses a previously reviewed launch" "$(rr 'region_changed')" "125 1"
+rm -rf "$STUB"
+run_case 'echo direct > "$STUB/db/mode"' -- --timeout 5 --preview-region
+expect_eq "run: a preview also requires protection" "$(rr 'not started: off')" "125 1"
+rm -rf "$STUB"
 expect_eq "run: rejects an unknown locale" \
   "$(TUNLOCK_TEST_PATH=$STUBS $T run --locale no_such_locale -- /usr/bin/true 2>/dev/null; echo $?)" "2"
 expect_eq "run: rejects a time zone path outside zoneinfo" \

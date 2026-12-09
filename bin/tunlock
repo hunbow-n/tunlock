@@ -1845,6 +1845,7 @@ run_country_setting() {
 
 cmd_run() {
   local timeout=30 quiet=0 run_locale='' run_tz=''
+  local preview=0 expected_region=''
   while (( $# )); do
     case $1 in
       -q | --quiet) quiet=1; shift ;;
@@ -1854,11 +1855,19 @@ cmd_run() {
                 run_locale=$2; shift 2 ;;
       --timezone) [[ -n ${2:-} && $2 != -* ]] || { echo "tunlock run: --timezone takes an IANA time zone" >&2; return 2; }
                   run_tz=$2; shift 2 ;;
+      --preview-region) preview=1; shift ;;
+      --expect-region) [[ ${2:-} =~ ^[a-f0-9]{64}$ ]] || { echo "tunlock run: invalid region fingerprint" >&2; return 2; }
+                       expected_region=$2; shift 2 ;;
       --) shift; break ;;
       *) echo "usage: $RUN_USAGE" >&2; return 2 ;;
     esac
   done
-  (( $# )) || { echo "usage: $RUN_USAGE" >&2; return 2; }
+  if (( preview )); then
+    [[ $# == 0 && -z $expected_region ]] || { echo "tunlock run: preview takes no command or fingerprint" >&2; return 2; }
+  elif (( $# == 0 )); then
+    echo "usage: $RUN_USAGE" >&2
+    return 2
+  fi
   [[ $EUID != 0 ]] || { echo "tunlock run: run it as your user, without sudo" >&2; return "$RUN_REFUSED"; }
   if [[ -n $run_locale ]] && ! run_has_value "$run_locale" "$(run_locales)"; then
     echo "tunlock run: --locale must name an installed locale (see locale -a)" >&2
@@ -1869,8 +1878,10 @@ cmd_run() {
     return 2
   fi
   local bin
-  bin=$(PATH=$USER_PATH command -v -- "$1" || true)
-  [[ -n $bin ]] || { echo "tunlock run: $1: command not found" >&2; return 127; }
+  if (( ! preview )); then
+    bin=$(PATH=$USER_PATH command -v -- "$1" || true)
+    [[ -n $bin ]] || { echo "tunlock run: $1: command not found" >&2; return 127; }
+  fi
   run_refuse() { echo "tunlock run: not started: $*" >&2; return "$RUN_REFUSED"; }
   local me hash deadline id ans reason='' got
   hash=$(conf_hash) || true
@@ -1914,7 +1925,7 @@ cmd_run() {
     sleep 1
   done
   local country='' candidates choice locale_source=inherited tz_source=inherited
-  if (( ! quiet )) || [[ $RUN_BY_COUNTRY == yes ]]; then
+  if (( ! quiet || preview )) || [[ -n $expected_region || $RUN_BY_COUNTRY == yes ]]; then
     country=$(run_get egress_country)
   fi
   if [[ $RUN_BY_COUNTRY == yes && ! $country =~ ^[A-Z]{2}$ ]]; then
@@ -1969,12 +1980,26 @@ cmd_run() {
     fi
   fi
 
+  local shown_lang=${run_locale:-${LANG-<unset>}} shown_lc=${run_locale:-${LC_ALL-<unset>}} shown_tz=${run_tz:-${TZ-<unset>}}
+  if (( preview )) || [[ -n $expected_region ]]; then
+    local ip region
+    ip=$(run_get egress_ip)
+    # A confirmation covers the verified exit, profile and values shown to the user.
+    region=$(printf '%s\0' "$hash" "$ip" "$country" "$shown_lang" "$shown_lc" "$shown_tz" "$locale_source" "$tz_source" |
+      shasum -a 256 | awk '{ print $1 }')
+    if (( preview )); then
+      printf 'region=%s\nprofile=%q\nip=%s\ncountry=%s\nlang=%q\nlc_all=%q\ntimezone=%q\nlocale_source=%s\ntimezone_source=%s\n' \
+        "$region" "$CONF" "$ip" "$country" "$shown_lang" "$shown_lc" "$shown_tz" "$locale_source" "$tz_source"
+      return 0
+    fi
+    [[ $region == "$expected_region" ]] || { run_refuse "region_changed: the exit or regional settings changed; review them again"; return; }
+    [[ $(compute_verdict) == protected ]] || { run_refuse "protection changed before launch"; return; }
+  fi
   if (( ! quiet )); then
     printf 'tunlock run: exit %s verified, country %s, profile %q, starting %q\n' \
       "$(run_get egress_ip)" "${country:-unknown}" "$CONF" "$1" >&2
     printf 'tunlock run: LANG=%q LC_ALL=%q (%s), TZ=%q (%s)\n' \
-      "${run_locale:-${LANG-<unset>}}" "${run_locale:-${LC_ALL-<unset>}}" "$locale_source" \
-      "${run_tz:-${TZ-<unset>}}" "$tz_source" >&2
+      "$shown_lang" "$shown_lc" "$locale_source" "$shown_tz" "$tz_source" >&2
   fi
   [[ -z $run_locale ]] || export LANG="$run_locale" LC_ALL="$run_locale"
   [[ -z $run_tz ]] || export TZ="$run_tz"
@@ -2354,6 +2379,8 @@ tunlock $VERSION: SSH tunnel keeper with a pf kill switch for macOS
   $RUN_USAGE
                       start command as you, only after a fresh check of the exit;
                       exit 125 when refused, else the command's own status
+  tunlock run --preview-region
+                      preview settings and print a fingerprint for --expect-region
   tunlock test        live leak test (sudo)
   tunlock doctor      check the installation
   tunlock conflicts   pf rules that would decide before tunlock (sudo)
