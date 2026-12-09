@@ -175,7 +175,9 @@ needs to be downloaded or installed.
   `SINGBOX_OUTBOUND` at it. The credentials stay out of `tunlock.conf`.
   With `UPSTREAM=proxy` its `server` and `server_port` must equal
   `PROXY_HOST` and `PROXY_PORT`. If they differ, the app reports an error
-  and leaves the installed configuration in place.
+  and leaves the installed configuration in place. If a SOCKS5 proxy rejects
+  the login or password, `tunlock on` stops waiting and the app and
+  `tunlock status` say so (reason `proxy_auth`); the internet stays blocked.
 - The guard starts sing-box (launchd job `tunlock.tun`) only behind confirmed
   firewall rules; `tunlock off` stops it. DNS goes through the tunnel. pf stays
   the lock: if sing-box stops, the internet stops.

@@ -16,6 +16,7 @@ PREFIX=${TUNLOCK_PREFIX:-/usr/local}
 CONF=${TUNLOCK_CONF:-$PREFIX/etc/tunlock.conf}
 STATE_DIR=${TUNLOCK_STATE_DIR:-/var/db/tunlock}  # persistent: chosen mode
 RUN_DIR=${TUNLOCK_RUN_DIR:-/var/run/tunlock}     # cleared at boot: live state
+TUN_LOG=${TUNLOCK_TUN_LOG:-/var/log/tunlock-tun.log}  # sing-box output, see launchd/tunlock.tun.plist
 RESOLVER_DIR=${TUNLOCK_RESOLVER_DIR:-/etc/resolver}
 RESOLVER_MARK='# managed by tunlock'
 # Hosts behind Cloudflare whose own /cdn-cgi/trace tells which IP reached them.
@@ -416,6 +417,18 @@ cmd_tun_run() {
     || die "could not write sing-box config ($cfg)"
   "$bin" check -c "$cfg" || die "sing-box rejected its config ($cfg)"
   exec "$dns_helper" "$TUN_ADDR" "$bin" run -c "$cfg" -D "$RUN_DIR/sing-box"
+}
+
+tun_log_size() { local n; n=$(wc -c < "$TUN_LOG" 2>/dev/null) || n=0; echo $((n)); }
+
+# The sing-box log, from byte $1 on, holds a SOCKS5 login rejection. The
+# line names only the destination, so nothing secret is kept or shown.
+proxy_auth_rejected() {
+  local size from=$1
+  size=$(tun_log_size)
+  (( size >= from )) || from=0  # the log was cut meanwhile
+  # Not a pipe: grep -q would SIGPIPE tail, and pipefail turns a match into "no" (#45).
+  grep -qF 'socks5: incorrect user name or password' < <(tail -c "+$((from + 1))" "$TUN_LOG" 2>/dev/null)
 }
 
 tun_client_start() {
@@ -866,7 +879,7 @@ write_state() {
 #   off / release_failed  direct mode, rules removed or not
 #   pf_conflict pf_error pf_disabled pf_unreachable pf_no_rules
 #                         unprotected: tunlock's rules are not (alone) in force
-#   sleep tun_ambiguous no_tun exit_mismatch entry_down ssh_down exit_no_answer exit_pending
+#   sleep tun_ambiguous no_tun exit_mismatch entry_down ssh_down proxy_auth exit_no_answer exit_pending
 #                         blocked: nothing leaves, and this is the first cause
 #   unknown               none of the above: no guess
 guard_reason() {
@@ -890,7 +903,7 @@ guard_reason() {
   else
     case $G_EGRESS_CHECK in
       mismatch) echo exit_mismatch ;;
-      no_answer) echo exit_no_answer ;;
+      no_answer) (( G_PROXY_AUTH )) && echo proxy_auth || echo exit_no_answer ;;
       *) echo exit_pending ;;
     esac
   fi
@@ -1205,7 +1218,7 @@ guard_tick() {
   fi
   [[ -n $G_WARNING || -z $G_SVC_WARN ]] || G_WARNING=$G_SVC_WARN
 
-  local loc='' aw='' was='' probe_start probe_end pid
+  local loc='' aw='' was='' probe_start probe_end pid log_from=0
   if [[ -n $G_TUN && $rules_ok == 1 && $G_ARMED == 1 && $sleeping == 0 ]]; then
     local interval=$PROBE_INTERVAL
     [[ $G_EGRESS_OK == 1 && $G_EGRESS_MISSES == 0 ]] || interval=3
@@ -1213,6 +1226,7 @@ guard_tick() {
     if (( now - G_PROBE_AT >= interval )) || [[ -n $G_CHECKS ]]; then
       G_PROBE_AT=$now G_PROBED=1
       (( G_WAKE_AT == 0 )) || probe_start=$(date +%s)
+      ! tun_managed || log_from=$(tun_log_size)
       # In the background: only a wait lets the sleep signal through.
       probe_egress "$G_TUN" > "$RUN_DIR/probe.out" 2>/dev/null &
       pid=$!
@@ -1266,6 +1280,12 @@ guard_tick() {
         log "egress check got no answer: tunnel closed until verified$aw"
       fi
       G_EGRESS_OK=0 G_EGRESS_CHECK=no_answer G_EGRESS_MISSES=0
+      # Seen during this probe only: a retry with fixed credentials clears it.
+      if tun_managed && proxy_auth_rejected "$log_from"; then
+        (( G_PROXY_AUTH )) || log "the SOCKS5 proxy rejected the login or password; fix them in $SINGBOX_OUTBOUND"
+        G_PROXY_AUTH=1
+      else G_PROXY_AUTH=0
+      fi
     fi
     guard_sync_rules || true
   fi
@@ -1295,7 +1315,7 @@ guard_init() {
   G_PF_ENABLED=0 G_PF_RULES=0 G_PF_REACHABLE=- G_ERROR='' G_APPLIED='' G_PROBE_AT=0 G_LAST_TICK=0
   G_ENTRY=unknown G_ENTRY_AT=0 G_SLEEPING=0 G_WARNING='' G_PHYS='' G_NET='' G_EGRESS_COUNTRY='' G_ACK_NEXT='' G_CONFLICT=''
   G_SVC_AT=0 G_SVC_LEFT=3 G_SVC_CHECK_AT=0 G_SVC_WARN='' G_SVC_HELD='' G_AI_CLOSED=0 G_AI_WARNED='' G_WAKE_AT=0
-  G_EGRESS_MISSES=0 G_PROBE_MISSED=0
+  G_EGRESS_MISSES=0 G_PROBE_MISSED=0 G_PROXY_AUTH=0
   # tunlock-sleepwatch signals a sleep request: it cuts the pause between
   # ticks and a running exit check short, so the ack fits the helper's 5 s.
   G_SLEEP_SIGNAL=0
@@ -1587,7 +1607,7 @@ cmd_protect() {
     return 1
   fi
   for (( i = 0; i < limit; i++ )); do
-    [[ $(compute_verdict) == protected ]] && break
+    [[ $(compute_verdict) == protected || $(compute_reason) == proxy_auth ]] && break
     sleep 1
   done
   v=$(compute_verdict)
@@ -1603,7 +1623,8 @@ cmd_protect() {
       echo "The guard starts $SVC_NAME once the $([[ $UPSTREAM == proxy ]] && echo "proxy port answers" || echo "SSH forward is up"). Waiting for a verified tunnel..."
     fi
     for (( i = 0; i < limit + 10; i++ )); do
-      [[ $(compute_verdict) == protected ]] && break
+      # Waiting does not help when the proxy refuses the credentials.
+      [[ $(compute_verdict) == protected || $(compute_reason) == proxy_auth ]] && break
       sleep 1
     done
     v=$(compute_verdict)
@@ -1808,6 +1829,7 @@ reason_text() {
     sleep) echo "the Mac is going to sleep; the exit is checked again after wake" ;;
     tun_ambiguous) tun_conflict_text ;;
     no_tun) echo "no TUN interface; turn on your TUN app in TUN mode" ;;
+    proxy_auth) echo "the SOCKS5 proxy rejected the login or password; fix them in SINGBOX_OUTBOUND" ;;
     entry_down) echo "the TCP port of the entry ($(state_get entry)) does not answer; check the proxy or server" ;;
     ssh_down) echo "SSH forward is down; waiting for it to reconnect (tunlock logs)" ;;
     exit_mismatch) echo "the exit answered from $(state_get egress_ip), not the expected one; pin it in the app only if you changed it" ;;
@@ -1964,7 +1986,7 @@ cmd_run() {
     fi
     case $reason in
       # Waiting does not help: the user or the exit has to change.
-      off | release_failed | pf_conflict | tun_ambiguous | exit_mismatch)
+      off | release_failed | pf_conflict | tun_ambiguous | exit_mismatch | proxy_auth)
         run_refuse "$reason: $(reason_text "$reason")"; return ;;
     esac
     (( $(date +%s) < deadline )) || { run_refuse "$reason: $(reason_text "$reason")"; return; }
