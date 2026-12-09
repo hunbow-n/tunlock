@@ -36,7 +36,7 @@ compile arm64
 compile x86_64
 
 rm -rf "$APP"
-mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/backend/bin" "$APP/Contents/Resources/backend/launchd"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/backend/bin/codex-zsh" "$APP/Contents/Resources/backend/launchd"
 lipo -create "$TMP/Tunlock-arm64" "$TMP/Tunlock-x86_64" -output "$APP/Contents/MacOS/Tunlock"
 # The guard's sleep helper (IOKit): closes the tunnel before the Mac sleeps.
 for arch in arm64 x86_64; do
@@ -49,6 +49,7 @@ sed "s/@VERSION@/$VERSION/g" app/Info.plist > "$APP/Contents/Info.plist"
 cp app/Resources/AppIcon.icns "$APP/Contents/Resources/"
 B=$APP/Contents/Resources/backend
 sed "s/^VERSION=.*/VERSION=$VERSION/" bin/tunlock > "$B/bin/tunlock"
+cp bin/codex-zsh/.zshenv "$B/bin/codex-zsh/"
 lipo -create "$TMP/sleepwatch-arm64" "$TMP/sleepwatch-x86_64" -output "$B/bin/tunlock-sleepwatch"
 lipo -create "$TMP/tun-dns-arm64" "$TMP/tun-dns-x86_64" -output "$B/bin/tunlock-tun-dns"
 # The built-in TUN engine: pinned sing-box release, checked by SHA-256.

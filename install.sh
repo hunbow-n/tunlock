@@ -61,6 +61,7 @@ root_only_path() {
   done
 }
 root_only_path "$PREFIX/libexec/tunlock"
+root_only_path "$PREFIX/libexec/tunlock/codex-zsh/.zshenv"
 root_only_path "$PREFIX/etc"
 
 install -d -o root -g wheel -m 755 "$PREFIX/libexec/tunlock" "$PREFIX/etc" "$PREFIX/bin"
@@ -90,6 +91,8 @@ if [[ -e $config_to_check ]]; then
   fi
 fi
 
+install -d -o root -g wheel -m 755 "$PREFIX/libexec/tunlock/codex-zsh"
+install -o root -g wheel -m 644 "$SRC/bin/codex-zsh/.zshenv" "$PREFIX/libexec/tunlock/codex-zsh/.zshenv"
 install -o root -g wheel -m 755 "$SRC/bin/tunlock" "$PREFIX/libexec/tunlock/tunlock"
 # Optional sleep helper (built by build-app.sh): closes the tunnel before sleep.
 if [[ -x $SRC/bin/tunlock-sleepwatch ]]; then

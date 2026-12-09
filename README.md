@@ -417,7 +417,9 @@ each setting comes from the active configuration or is inherited. Tunlock prints
 the configuration path, verified exit country, and each value and its source
 on stderr before launch.
 `--quiet` suppresses that summary. The variables apply to the command and its
-children. The client decides which settings it uses.
+children. For `codex`, Tunlock also passes configured values to its command
+tool, which can run on a shared server and reset the shell locale. The client
+decides which settings its interface uses.
 
 In Tunlock Settings → General → **Launch region**, choose **Same as system**,
 **By exit country**, or **Manual** independently for the locale and time zone.

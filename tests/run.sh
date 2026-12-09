@@ -627,6 +627,25 @@ run_region_case 'echo CA > "$STUB/egress_country"; printf "%s\n" RUN_LOCALE_MODE
 expect_eq "run: country locale and manual zone work without the legacy toggle" \
   "$(cat "$STUB/run.rc") $(cat "$STUB/run.out")" "0 fr_CA.UTF-8|fr_CA.UTF-8|UTC"
 rm -rf "$STUB"
+mkdir -p "$hook.codex" "$hook.zdotdir"
+cp "$hook.prog" "$hook.codex/codex"
+ZDOTDIR=$'test dir"\\\n' run_case 'printf "%s\n" RUN_LOCALE=POSIX RUN_TIMEZONE=UTC >> "$STUB/conf"' -- \
+  --quiet --timeout 5 -- "$hook.codex/codex" 'a b' '$x' ''
+codex_shim=$(cd bin/codex-zsh && pwd -P)
+expect_eq "run: Codex gets launch-scoped shell overrides and keeps its arguments" \
+  "$(cat "$STUB/run.rc") $(cat "$STUB/run.out")" \
+  "7 --config|shell_environment_policy.set.TZ=\"UTC\"|--config|shell_environment_policy.set.ZDOTDIR=\"$codex_shim\"|"'--config|shell_environment_policy.set.TUNLOCK_CODEX_ZDOTDIR="set:test dir\"\\\u000a"|--config|shell_environment_policy.set.TUNLOCK_CODEX_LOCALE="POSIX"|a b|$x||'
+rm -rf "$STUB"
+run_case : -- --quiet --timeout 5 -- "$hook.codex/codex" q
+expect_eq "run: inherited region passes Codex arguments unchanged" \
+  "$(cat "$STUB/run.rc") $(cat "$STUB/run.out")" "7 q|"
+rm -rf "$STUB"
+printf '%s\n' 'export CODEX_PROBE_ZSHENV=read LANG=C LC_ALL=C' > "$hook.zdotdir/.zshenv"
+printf '%s\n' 'export CODEX_PROBE_ZPROFILE=read' > "$hook.zdotdir/.zprofile"
+expect_eq "run: Codex zsh startup keeps the user files and restores the selected locale" \
+  "$(ZDOTDIR=$codex_shim TUNLOCK_CODEX_ZDOTDIR=set:$hook.zdotdir TUNLOCK_CODEX_LOCALE=POSIX /bin/zsh -lc \
+      'printf "%s|%s|%s|%s|%s|%s" "$LANG" "$LC_ALL" "$LC_CTYPE" "$ZDOTDIR" "$CODEX_PROBE_ZSHENV" "$CODEX_PROBE_ZPROFILE"')" \
+  "POSIX|POSIX|POSIX|$hook.zdotdir|read|read"
 run_region_case 'echo ZZ > "$STUB/egress_country"; echo RUN_BY_COUNTRY=yes >> "$STUB/conf"'
 expect_eq "run: an unrecognized country falls back independently and explains both omissions" \
   "$(cat "$STUB/run.rc") $(grep -cF 'no installed UTF-8 locale for ZZ' "$STUB/run.out") $(grep -cF 'no time zone for ZZ' "$STUB/run.out") $(tail -1 "$STUB/run.out")" "0 1 1 C|C|UTC"

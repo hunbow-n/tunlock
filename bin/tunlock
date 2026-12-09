@@ -1863,6 +1863,18 @@ run_country_setting() {
   }' <<< "$2"
 }
 
+codex_env_override() {
+  local LC_ALL=C key=$1 value=$2 control encoded
+  value=${value//\\/\\\\}
+  value=${value//\"/\\\"}
+  while [[ $value =~ [[:cntrl:]] ]]; do
+    control=${BASH_REMATCH[0]}
+    printf -v encoded '\\u%04x' "'$control"
+    value=${value//"$control"/"$encoded"}
+  done
+  printf 'shell_environment_policy.set.%s="%s"' "$key" "$value"
+}
+
 cmd_run() {
   local timeout=30 quiet=0 run_locale='' run_tz=''
   local preview=0 expected_region=''
@@ -2034,6 +2046,23 @@ cmd_run() {
   [[ -z $run_locale ]] || export LANG="$run_locale" LC_ALL="$run_locale"
   [[ -z $run_tz ]] || export TZ="$run_tz"
   export PATH=$USER_PATH
+  if [[ ${bin##*/} == codex && ( -n $run_locale || -n $run_tz ) ]]; then
+    local -a codex_options=()
+    if [[ -n $run_tz ]]; then
+      codex_options+=(--config "$(codex_env_override TZ "$run_tz")")
+    fi
+    if [[ -n $run_locale ]]; then
+      # Codex's unified tool executor resets LANG and LC_* before it starts zsh.
+      local startup_dir
+      startup_dir=$(CDPATH='' cd -- "$(/usr/bin/dirname -- "${BASH_SOURCE[0]}")/codex-zsh" 2>/dev/null && pwd -P) ||
+        startup_dir=$PREFIX/libexec/tunlock/codex-zsh
+      [[ -r $startup_dir/.zshenv ]] || { run_refuse "the Codex locale helper is missing; update and apply Tunlock"; return; }
+      codex_options+=(--config "$(codex_env_override ZDOTDIR "$startup_dir")"
+                      --config "$(codex_env_override TUNLOCK_CODEX_ZDOTDIR "${ZDOTDIR+set:}${ZDOTDIR-}")"
+                      --config "$(codex_env_override TUNLOCK_CODEX_LOCALE "$run_locale")")
+    fi
+    exec "$bin" "${codex_options[@]}" "${@:2}"
+  fi
   exec "$bin" "${@:2}"
 }
 
