@@ -619,6 +619,39 @@ run_region_case 'printf "%s\n" RUN_BY_COUNTRY=yes RUN_LOCALE=POSIX RUN_TIMEZONE=
 expect_eq "run: the flag overrides the profile and the profile overrides the country" \
   "$(cat "$STUB/run.rc") $(grep -cF 'LANG=POSIX LC_ALL=POSIX (profile), TZ=UTC (--timezone)' "$STUB/run.out") $(tail -1 "$STUB/run.out")" "0 1 POSIX|POSIX|UTC"
 rm -rf "$STUB"
+run_region_case 'printf "%s\n" RUN_BY_COUNTRY=yes RUN_LOCALE_MODE=system RUN_LOCALE=POSIX RUN_TIMEZONE_MODE=country RUN_TIMEZONE=America/New_York >> "$STUB/conf"' --quiet
+expect_eq "run: system locale and country zone independently override legacy settings" \
+  "$(cat "$STUB/run.rc") $(cat "$STUB/run.out")" "0 C|C|Europe/Amsterdam"
+rm -rf "$STUB"
+run_region_case 'echo CA > "$STUB/egress_country"; printf "%s\n" RUN_LOCALE_MODE=country RUN_TIMEZONE_MODE=manual RUN_TIMEZONE=UTC "RUN_COUNTRY_LOCALES=\"NL=nl_NL.UTF-8 CA=fr_CA.UTF-8\"" >> "$STUB/conf"' --quiet
+expect_eq "run: country locale and manual zone work without the legacy toggle" \
+  "$(cat "$STUB/run.rc") $(cat "$STUB/run.out")" "0 fr_CA.UTF-8|fr_CA.UTF-8|UTC"
+rm -rf "$STUB"
+mkdir -p "$hook.codex" "$hook.zdotdir"
+cp "$hook.prog" "$hook.codex/codex"
+ZDOTDIR=$'test dir"\\\n' run_case 'printf "%s\n" RUN_LOCALE=POSIX RUN_TIMEZONE=UTC >> "$STUB/conf"' -- \
+  --quiet --timeout 5 -- "$hook.codex/codex" 'a b' '$x' ''
+codex_shim=$(cd bin/codex-zsh && pwd -P)
+expect_eq "run: Codex gets launch-scoped shell overrides and keeps its arguments" \
+  "$(cat "$STUB/run.rc") $(cat "$STUB/run.out")" \
+  "7 --config|shell_environment_policy.set.TZ=\"UTC\"|--config|shell_environment_policy.set.ZDOTDIR=\"$codex_shim\"|"'--config|shell_environment_policy.set.TUNLOCK_CODEX_ZDOTDIR="set:test dir\"\\\u000a"|--config|shell_environment_policy.set.TUNLOCK_CODEX_LOCALE="POSIX"|a b|$x||'
+rm -rf "$STUB"
+run_case : -- --quiet --timeout 5 -- "$hook.codex/codex" q
+expect_eq "run: inherited region passes Codex arguments unchanged" \
+  "$(cat "$STUB/run.rc") $(cat "$STUB/run.out")" "7 q|"
+rm -rf "$STUB"
+run_case 'echo RUN_TIMEZONE=UTC >> "$STUB/conf"' -- --quiet --timeout 5 \
+  --launch-env 'BROWSER=browser with spaces' --launch-env 'TUNLOCK_CONF=/child-only' --launch-env 'TZ=Europe/Moscow' -- \
+  /bin/bash -c 'printf "%s|%s|%s" "$BROWSER" "$TUNLOCK_CONF" "$TZ"'
+expect_eq "run: alias assignments reach only the verified child and the profile zone takes precedence" \
+  "$(cat "$STUB/run.rc") $(cat "$STUB/run.out")" "0 browser with spaces|/child-only|UTC"
+rm -rf "$STUB"
+printf '%s\n' 'export CODEX_PROBE_ZSHENV=read LANG=C LC_ALL=C' > "$hook.zdotdir/.zshenv"
+printf '%s\n' 'export CODEX_PROBE_ZPROFILE=read' > "$hook.zdotdir/.zprofile"
+expect_eq "run: Codex zsh startup keeps the user files and restores the selected locale" \
+  "$(ZDOTDIR=$codex_shim TUNLOCK_CODEX_ZDOTDIR=set:$hook.zdotdir TUNLOCK_CODEX_LOCALE=POSIX /bin/zsh -lc \
+      'printf "%s|%s|%s|%s|%s|%s" "$LANG" "$LC_ALL" "$LC_CTYPE" "$ZDOTDIR" "$CODEX_PROBE_ZSHENV" "$CODEX_PROBE_ZPROFILE"')" \
+  "POSIX|POSIX|POSIX|$hook.zdotdir|read|read"
 run_region_case 'echo ZZ > "$STUB/egress_country"; echo RUN_BY_COUNTRY=yes >> "$STUB/conf"'
 expect_eq "run: an unrecognized country falls back independently and explains both omissions" \
   "$(cat "$STUB/run.rc") $(grep -cF 'no installed UTF-8 locale for ZZ' "$STUB/run.out") $(grep -cF 'no time zone for ZZ' "$STUB/run.out") $(tail -1 "$STUB/run.out")" "0 1 1 C|C|UTC"
@@ -631,6 +664,8 @@ run_case 'echo RUN_TIMEZONE=Europe/Amsterdam >> "$STUB/conf"' -- --timeout 5 --p
 region=$(awk -F= '$1 == "region" { print $2 }' "$STUB/run.out")
 expect_eq "run: the preview reports confirmed settings and allows no command" \
   "$(cat "$STUB/run.rc") ${#region} $(grep -cF 'timezone=Europe/Amsterdam' "$STUB/run.out")" "0 64 1"
+expect_eq "run: the preview exposes selectable options even with automatic modes off" \
+  "$(grep -cF 'country_locales=nl_NL.UTF-8' "$STUB/run.out") $(grep -cFx 'country_timezones=Europe/Amsterdam' "$STUB/run.out")" "1 1"
 rm -rf "$STUB"
 run_case 'echo RUN_TIMEZONE=Europe/Amsterdam >> "$STUB/conf"' -- --timeout 5 --quiet --expect-region "$region" -- "$hook.prog" launched
 expect_eq "run: fresh checks with matching settings permit a reviewed launch" \

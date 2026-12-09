@@ -44,6 +44,46 @@ enum ConfigModelTests {
         let both = TunConfig.parse(c.render())
         check("round trip keeps 'IP and country'", both.exitMode == .both && both.effectiveEgress == "203.0.113.10")
 
+        var regional = TunConfig.parse("""
+            RUN_BY_COUNTRY=yes
+            RUN_LOCALE=en_US.UTF-8
+            RUN_COUNTRY_LOCALES="NL=nl_NL.UTF-8 CA=en_CA.UTF-8 CA=fr_CA.UTF-8"
+            """)
+        check("legacy launch modes retain manual precedence independently",
+              regional.launchLocale.mode(legacyByCountry: regional.runByCountry) == .manual &&
+              regional.launchTimeZone.mode(legacyByCountry: regional.runByCountry) == .country)
+        check("regional choices use the first match like the CLI", regional.launchLocale.choice(for: "CA") == "en_CA.UTF-8")
+        regional.launchLocale.modeOverride = LaunchRegionMode.country.rawValue
+        regional.launchLocale.setChoice("fr_CA.UTF-8", for: "CA")
+        regional.launchTimeZone.modeOverride = LaunchRegionMode.system.rawValue
+        let savedRegion = TunConfig.parse(regional.render())
+        check("saving independent modes and a country choice preserves the other countries and manual default",
+              savedRegion.launchLocale.mode(legacyByCountry: savedRegion.runByCountry) == .country &&
+              savedRegion.launchTimeZone.mode(legacyByCountry: savedRegion.runByCountry) == .system &&
+              savedRegion.launchLocale.fixed == "en_US.UTF-8" &&
+              savedRegion.launchLocale.countryChoices == "NL=nl_NL.UTF-8 CA=fr_CA.UTF-8")
+        let regionalLocale = savedRegion.launchLocale
+        let regionalZone = savedRegion.launchTimeZone
+        check("launch preview resolves mixed manual and saved country choices",
+              regionalLocale.previewValue(mode: .manual, installed: ["en_US.UTF-8"], country: nil,
+                                          candidates: [], useSingleCandidate: false) == .explicit("en_US.UTF-8") &&
+              regionalLocale.previewValue(mode: .country, installed: nil, country: "CA",
+                                          candidates: ["en_CA.UTF-8", "fr_CA.UTF-8"], useSingleCandidate: false) == .explicit("fr_CA.UTF-8"))
+        check("launch preview waits for the country and only auto-selects single time zones",
+              regionalZone.previewValue(mode: .country, installed: nil, country: nil,
+                                        candidates: [], useSingleCandidate: true) == .pending &&
+              regionalZone.previewValue(mode: .country, installed: nil, country: "NL",
+                                        candidates: ["Europe/Amsterdam"], useSingleCandidate: true) == .explicit("Europe/Amsterdam") &&
+              regionalLocale.previewValue(mode: .country, installed: nil, country: "JP",
+                                          candidates: ["ja_JP.UTF-8"], useSingleCandidate: false) == .inherited)
+        check("launch preview falls back for missing fixed values, unknown countries and system mode",
+              regionalLocale.previewValue(mode: .manual, installed: [], country: nil,
+                                          candidates: [], useSingleCandidate: false) == .inherited &&
+              regionalZone.previewValue(mode: .country, installed: nil, country: "",
+                                        candidates: [], useSingleCandidate: true) == .inherited &&
+              regionalLocale.previewValue(mode: .system, installed: ["en_US.UTF-8"], country: "CA",
+                                          candidates: [], useSingleCandidate: false) == .inherited)
+
         var p = TunConfig()
         p.upstream = "proxy"; p.proxyHost = "198.51.100.20"; p.proxyPort = "8080"; p.tunAddr = "10.20.0.1"
         let pr = p.render()

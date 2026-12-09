@@ -40,7 +40,7 @@ is_port() { [[ $1 =~ ^[0-9]{1,5}$ ]] && (( $1 >= 1 && $1 <= 65535 )); }
 
 # ---------------------------------------------------------------- config
 
-CONFIG_KEYS='UPSTREAM PROXY_HOST PROXY_PORT VPS_IP SSH_HOST SSH_PORT SSH_USER SSH_IDENTITY SSH_FORWARD JUMP_HOST JUMP_USER JUMP_PORT BYPASS_NETS BYPASS_DNS AI_NETS TUN_ADDR TUN_MASK TUN_SERVICE TUN_ENGINE SINGBOX_OUTBOUND EXPECTED_EGRESS EXPECTED_COUNTRY PROBE_URL PROBE_INTERVAL PF_ANCHOR RUN_LOCALE RUN_TIMEZONE RUN_BY_COUNTRY RUN_COUNTRY_LOCALES RUN_COUNTRY_TIMEZONES'
+CONFIG_KEYS='UPSTREAM PROXY_HOST PROXY_PORT VPS_IP SSH_HOST SSH_PORT SSH_USER SSH_IDENTITY SSH_FORWARD JUMP_HOST JUMP_USER JUMP_PORT BYPASS_NETS BYPASS_DNS AI_NETS TUN_ADDR TUN_MASK TUN_SERVICE TUN_ENGINE SINGBOX_OUTBOUND EXPECTED_EGRESS EXPECTED_COUNTRY PROBE_URL PROBE_INTERVAL PF_ANCHOR RUN_LOCALE RUN_TIMEZONE RUN_BY_COUNTRY RUN_COUNTRY_LOCALES RUN_COUNTRY_TIMEZONES RUN_LOCALE_MODE RUN_TIMEZONE_MODE'
 
 # Parse KEY=value lines without sourcing: the guard runs as root.
 load_config() {
@@ -63,6 +63,12 @@ load_config() {
   : "${UPSTREAM:=ssh}" "${PROBE_URL:=https://1.1.1.1/cdn-cgi/trace}" "${PROBE_INTERVAL:=30}"
   : "${PF_ANCHOR:=com.apple/000.tunlock}"
   [[ -z $RUN_BY_COUNTRY || $RUN_BY_COUNTRY == yes || $RUN_BY_COUNTRY == no ]] || die "RUN_BY_COUNTRY must be yes or no"
+  for key in RUN_LOCALE_MODE RUN_TIMEZONE_MODE; do
+    case ${!key} in
+      '' | system | country | manual) ;;
+      *) die "$key must be system, country or manual" ;;
+    esac
+  done
   is_ipv4 "$TUN_ADDR" || die "TUN_ADDR must be the IPv4 address of your TUN interface"
 
   # Two ways the TUN client reaches the outside:
@@ -1833,6 +1839,20 @@ run_valid_timezone() {
   [[ $1 =~ ^[A-Za-z0-9_+-]+(/[A-Za-z0-9_+-]+)*$ &&
      -f /usr/share/zoneinfo/$1 && $(head -c 4 "/usr/share/zoneinfo/$1") == TZif ]]
 }
+run_region_mode() {
+  if [[ -n $1 ]]; then echo "$1"
+  elif [[ -n $2 ]]; then echo manual
+  elif [[ $RUN_BY_COUNTRY == yes ]]; then echo country
+  else echo system
+  fi
+}
+run_country_locales() { run_locales | grep -E "_${1}[.]UTF-8$" || true; }
+run_country_zones() {
+  local zone
+  while IFS= read -r zone; do
+    if run_valid_timezone "$zone"; then printf '%s\n' "$zone"; fi
+  done < <(awk -v country="$1" '$1 == country && !seen[$3]++ { print $3 }' /usr/share/zoneinfo/zone.tab 2>/dev/null)
+}
 run_country_setting() {
   awk -v prefix="$1=" '{
     for (i = 1; i <= NF; i++) {
@@ -1843,9 +1863,24 @@ run_country_setting() {
   }' <<< "$2"
 }
 
+codex_env_override() {
+  local LC_ALL=C key=$1 value=$2 control encoded
+  value=${value//\\/\\\\}
+  value=${value//\"/\\\"}
+  while [[ $value =~ [[:cntrl:]] ]]; do
+    control=${BASH_REMATCH[0]}
+    printf -v encoded '\\u%04x' "'$control"
+    value=${value//"$control"/"$encoded"}
+  done
+  printf 'shell_environment_policy.set.%s="%s"' "$key" "$value"
+}
+
 cmd_run() {
   local timeout=30 quiet=0 run_locale='' run_tz=''
   local preview=0 expected_region=''
+  local launch_path=$USER_PATH launch_zdotdir=${ZDOTDIR+set:}${ZDOTDIR-}
+  local inherited_lang=${LANG-<unset>} inherited_lc=${LC_ALL-<unset>} inherited_tz=${TZ-<unset>}
+  local -a launch_env=()
   while (( $# )); do
     case $1 in
       -q | --quiet) quiet=1; shift ;;
@@ -1855,6 +1890,17 @@ cmd_run() {
                 run_locale=$2; shift 2 ;;
       --timezone) [[ -n ${2:-} && $2 != -* ]] || { echo "tunlock run: --timezone takes an IANA time zone" >&2; return 2; }
                   run_tz=$2; shift 2 ;;
+      --launch-env)
+        [[ ${2:-} =~ ^[A-Za-z_][A-Za-z0-9_]*= ]] || { echo "tunlock run: --launch-env takes NAME=value" >&2; return 2; }
+        launch_env+=("$2")
+        case ${2%%=*} in
+          PATH) launch_path=${2#*=} ;;
+          LANG) inherited_lang=${2#*=} ;;
+          LC_ALL) inherited_lc=${2#*=} ;;
+          TZ) inherited_tz=${2#*=} ;;
+          ZDOTDIR) launch_zdotdir=set:${2#*=} ;;
+        esac
+        shift 2 ;;
       --preview-region) preview=1; shift ;;
       --expect-region) [[ ${2:-} =~ ^[a-f0-9]{64}$ ]] || { echo "tunlock run: invalid region fingerprint" >&2; return 2; }
                        expected_region=$2; shift 2 ;;
@@ -1863,7 +1909,7 @@ cmd_run() {
     esac
   done
   if (( preview )); then
-    [[ $# == 0 && -z $expected_region ]] || { echo "tunlock run: preview takes no command or fingerprint" >&2; return 2; }
+    [[ $# == 0 && -z $expected_region && ! ${launch_env[0]+set} ]] || { echo "tunlock run: preview takes no command, fingerprint or launch environment" >&2; return 2; }
   elif (( $# == 0 )); then
     echo "usage: $RUN_USAGE" >&2
     return 2
@@ -1879,7 +1925,7 @@ cmd_run() {
   fi
   local bin
   if (( ! preview )); then
-    bin=$(PATH=$USER_PATH command -v -- "$1" || true)
+    bin=$(PATH=$launch_path command -v -- "$1" || true)
     [[ -n $bin ]] || { echo "tunlock run: $1: command not found" >&2; return 127; }
   fi
   run_refuse() { echo "tunlock run: not started: $*" >&2; return "$RUN_REFUSED"; }
@@ -1924,32 +1970,40 @@ cmd_run() {
     (( $(date +%s) < deadline )) || { run_refuse "$reason: $(reason_text "$reason")"; return; }
     sleep 1
   done
-  local country='' candidates choice locale_source=inherited tz_source=inherited
-  if (( ! quiet || preview )) || [[ -n $expected_region || $RUN_BY_COUNTRY == yes ]]; then
+  local country='' locale_choices='' zone_choices='' choice locale_source=inherited tz_source=inherited
+  local locale_mode tz_mode
+  locale_mode=$(run_region_mode "$RUN_LOCALE_MODE" "${RUN_LOCALE-}")
+  tz_mode=$(run_region_mode "$RUN_TIMEZONE_MODE" "${RUN_TIMEZONE-}")
+  if (( ! quiet || preview )) || [[ -n $expected_region || $locale_mode == country || $tz_mode == country ]]; then
     country=$(run_get egress_country)
   fi
-  if [[ $RUN_BY_COUNTRY == yes && ! $country =~ ^[A-Z]{2}$ ]]; then
-    locale_source='inherited: exit country unavailable'
-    tz_source=$locale_source
+  if [[ $country =~ ^[A-Z]{2}$ ]]; then
+    if (( preview )) || [[ $locale_mode == country && -z $run_locale ]]; then
+      locale_choices=$(run_country_locales "$country")
+    fi
+    if (( preview )) || [[ $tz_mode == country && -z $run_tz ]]; then
+      zone_choices=$(run_country_zones "$country")
+    fi
   fi
 
   if [[ -n $run_locale ]]; then
     locale_source=--locale
-  elif [[ -n $RUN_LOCALE ]]; then
+  elif [[ $locale_mode == manual ]]; then
     if run_has_value "$RUN_LOCALE" "$(run_locales)"; then
       run_locale=$RUN_LOCALE
       locale_source=profile
     else
       locale_source='inherited: RUN_LOCALE is not installed'
     fi
-  elif [[ $RUN_BY_COUNTRY == yes && $country =~ ^[A-Z]{2}$ ]]; then
-    candidates=$(run_locales | grep -E "_${country}[.]UTF-8$") || candidates=''
+  elif [[ $locale_mode == country ]]; then
     choice=$(run_country_setting "$country" "$RUN_COUNTRY_LOCALES")
-    if run_has_value "$choice" "$candidates"; then
+    if [[ ! $country =~ ^[A-Z]{2}$ ]]; then
+      locale_source='inherited: exit country unavailable'
+    elif run_has_value "$choice" "$locale_choices"; then
       run_locale=$choice
       locale_source="country $country, saved choice"
-    elif [[ -n $candidates ]]; then
-      locale_source="inherited: select for $country in RUN_COUNTRY_LOCALES: ${candidates//$'\n'/, }"
+    elif [[ -n $locale_choices ]]; then
+      locale_source="inherited: select for $country in RUN_COUNTRY_LOCALES: ${locale_choices//$'\n'/, }"
     else
       locale_source="inherited: no installed UTF-8 locale for $country"
     fi
@@ -1957,30 +2011,31 @@ cmd_run() {
 
   if [[ -n $run_tz ]]; then
     tz_source=--timezone
-  elif [[ -n $RUN_TIMEZONE ]]; then
+  elif [[ $tz_mode == manual ]]; then
     if run_valid_timezone "$RUN_TIMEZONE"; then
       run_tz=$RUN_TIMEZONE
       tz_source=profile
     else
       tz_source='inherited: RUN_TIMEZONE is not installed'
     fi
-  elif [[ $RUN_BY_COUNTRY == yes && $country =~ ^[A-Z]{2}$ ]]; then
-    candidates=$(awk -v country="$country" '$1 == country && !seen[$3]++ { print $3 }' /usr/share/zoneinfo/zone.tab 2>/dev/null) || candidates=''
+  elif [[ $tz_mode == country ]]; then
     choice=$(run_country_setting "$country" "$RUN_COUNTRY_TIMEZONES")
-    if run_has_value "$choice" "$candidates" && run_valid_timezone "$choice"; then
+    if [[ ! $country =~ ^[A-Z]{2}$ ]]; then
+      tz_source='inherited: exit country unavailable'
+    elif run_has_value "$choice" "$zone_choices"; then
       run_tz=$choice
       tz_source="country $country, saved choice"
-    elif [[ $candidates == *$'\n'* ]]; then
-      tz_source="inherited: select for $country in RUN_COUNTRY_TIMEZONES: ${candidates//$'\n'/, }"
-    elif run_valid_timezone "$candidates"; then
-      run_tz=$candidates
+    elif [[ $zone_choices == *$'\n'* ]]; then
+      tz_source="inherited: select for $country in RUN_COUNTRY_TIMEZONES: ${zone_choices//$'\n'/, }"
+    elif [[ -n $zone_choices ]]; then
+      run_tz=$zone_choices
       tz_source="country $country, single time zone"
     else
       tz_source="inherited: no time zone for $country"
     fi
   fi
 
-  local shown_lang=${run_locale:-${LANG-<unset>}} shown_lc=${run_locale:-${LC_ALL-<unset>}} shown_tz=${run_tz:-${TZ-<unset>}}
+  local shown_lang=${run_locale:-$inherited_lang} shown_lc=${run_locale:-$inherited_lc} shown_tz=${run_tz:-$inherited_tz}
   if (( preview )) || [[ -n $expected_region ]]; then
     local ip region
     ip=$(run_get egress_ip)
@@ -1990,6 +2045,7 @@ cmd_run() {
     if (( preview )); then
       printf 'region=%s\nprofile=%q\nip=%s\ncountry=%s\nlang=%q\nlc_all=%q\ntimezone=%q\nlocale_source=%s\ntimezone_source=%s\n' \
         "$region" "$CONF" "$ip" "$country" "$shown_lang" "$shown_lc" "$shown_tz" "$locale_source" "$tz_source"
+      printf 'country_locales=%s\ncountry_timezones=%s\n' "${locale_choices//$'\n'/ }" "${zone_choices//$'\n'/ }"
       return 0
     fi
     [[ $region == "$expected_region" ]] || { run_refuse "region_changed: the exit or regional settings changed; review them again"; return; }
@@ -2004,7 +2060,31 @@ cmd_run() {
   [[ -z $run_locale ]] || export LANG="$run_locale" LC_ALL="$run_locale"
   [[ -z $run_tz ]] || export TZ="$run_tz"
   export PATH=$USER_PATH
-  exec "$bin" "${@:2}"
+  local -a launch=("$bin")
+  if [[ ${launch_env[0]+set} ]]; then
+    # Alias assignments belong to the child. They must never affect the guard check.
+    [[ -z $run_locale ]] || launch_env+=("LANG=$run_locale" "LC_ALL=$run_locale")
+    [[ -z $run_tz ]] || launch_env+=("TZ=$run_tz")
+    launch=(/usr/bin/env -- "${launch_env[@]}" "$bin")
+  fi
+  if [[ ${bin##*/} == codex && ( -n $run_locale || -n $run_tz ) ]]; then
+    local -a codex_options=()
+    if [[ -n $run_tz ]]; then
+      codex_options+=(--config "$(codex_env_override TZ "$run_tz")")
+    fi
+    if [[ -n $run_locale ]]; then
+      # Codex's unified tool executor resets LANG and LC_* before it starts zsh.
+      local startup_dir
+      startup_dir=$(CDPATH='' cd -- "$(/usr/bin/dirname -- "${BASH_SOURCE[0]}")/codex-zsh" 2>/dev/null && pwd -P) ||
+        startup_dir=$PREFIX/libexec/tunlock/codex-zsh
+      [[ -r $startup_dir/.zshenv ]] || { run_refuse "the Codex locale helper is missing; update and apply Tunlock"; return; }
+      codex_options+=(--config "$(codex_env_override ZDOTDIR "$startup_dir")"
+                      --config "$(codex_env_override TUNLOCK_CODEX_ZDOTDIR "$launch_zdotdir")"
+                      --config "$(codex_env_override TUNLOCK_CODEX_LOCALE "$run_locale")")
+    fi
+    exec "${launch[@]}" "${codex_options[@]}" "${@:2}"
+  fi
+  exec "${launch[@]}" "${@:2}"
 }
 
 age() { local s=$1; (( s < 120 )) && echo "${s}s" || echo "$((s / 60))m"; }

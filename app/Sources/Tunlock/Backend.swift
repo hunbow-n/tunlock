@@ -28,6 +28,76 @@ struct RunResult {
     var cancelled: Bool { output.contains("(-128)") }
 }
 
+func parseRegionPreview(_ output: String) -> [String: String] {
+    var values: [String: String] = [:]
+    for line in output.split(separator: "\n") {
+        guard let separator = line.firstIndex(of: "=") else { continue }
+        values[String(line[..<separator])] = String(line[line.index(after: separator)...])
+    }
+    return values
+}
+
+enum LaunchRegionMode: String, CaseIterable, Identifiable {
+    case system, country, manual
+
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .system: return L("Same as system", "Как в системе")
+        case .country: return L("By exit country", "По стране выхода")
+        case .manual: return L("Manual", "Вручную")
+        }
+    }
+}
+
+struct LaunchRegionSetting {
+    enum Preview: Equatable {
+        case explicit(String), inherited, pending
+    }
+
+    var modeOverride = ""
+    var fixed = ""
+    var countryChoices = ""
+
+    func mode(legacyByCountry: String) -> LaunchRegionMode {
+        if let explicit = LaunchRegionMode(rawValue: modeOverride) { return explicit }
+        if !fixed.isEmpty { return .manual }
+        return legacyByCountry == "yes" ? .country : .system
+    }
+
+    func choice(for country: String) -> String {
+        let prefix = country + "="
+        return countryChoices.split(whereSeparator: \.isWhitespace)
+            .first(where: { $0.hasPrefix(prefix) }).map { String($0.dropFirst(prefix.count)) } ?? ""
+    }
+
+    func previewValue(mode: LaunchRegionMode, installed: [String]?, country: String?,
+                      candidates: [String], useSingleCandidate: Bool) -> Preview {
+        switch mode {
+        case .system:
+            return .inherited
+        case .manual:
+            guard !fixed.isEmpty else { return .inherited }
+            guard let installed else { return .pending }
+            return installed.contains(fixed) ? .explicit(fixed) : .inherited
+        case .country:
+            guard let country else { return .pending }
+            let saved = choice(for: country)
+            if candidates.contains(saved) { return .explicit(saved) }
+            if useSingleCandidate, candidates.count == 1 { return .explicit(candidates[0]) }
+            return .inherited
+        }
+    }
+
+    mutating func setChoice(_ value: String, for country: String) {
+        let prefix = country + "="
+        var choices = countryChoices.split(whereSeparator: \.isWhitespace).map(String.init)
+        choices.removeAll { $0.hasPrefix(prefix) }
+        if !value.isEmpty { choices.append(prefix + value) }
+        countryChoices = choices.joined(separator: " ")
+    }
+}
+
 func shellQuote(_ s: String) -> String { "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'" }
 
 func run(_ path: String, _ args: [String], env: [String: String]? = nil) async -> RunResult {
@@ -143,9 +213,37 @@ struct TunConfig: Equatable {
     }
 
     var expectedCountry = ""
-    /// Keys the form has no field for (SSH_HOST, PROBE_URL, PF_ANCHOR…), carried
-    /// through unchanged so saving from the app never drops what the file says.
+    /// Advanced keys, including the launch region set by the user. MCP drafts
+    /// carry these through unchanged.
     var extras: [(key: String, value: String)] = []
+
+    var runByCountry: String { extra("RUN_BY_COUNTRY") }
+
+    var launchLocale: LaunchRegionSetting {
+        get { launchRegion("RUN_LOCALE", "RUN_COUNTRY_LOCALES") }
+        set { setLaunchRegion(newValue, "RUN_LOCALE", "RUN_COUNTRY_LOCALES") }
+    }
+
+    var launchTimeZone: LaunchRegionSetting {
+        get { launchRegion("RUN_TIMEZONE", "RUN_COUNTRY_TIMEZONES") }
+        set { setLaunchRegion(newValue, "RUN_TIMEZONE", "RUN_COUNTRY_TIMEZONES") }
+    }
+
+    private func extra(_ key: String) -> String { extras.first { $0.key == key }?.value ?? "" }
+
+    private func launchRegion(_ key: String, _ countryKey: String) -> LaunchRegionSetting {
+        LaunchRegionSetting(modeOverride: extra(key + "_MODE"), fixed: extra(key), countryChoices: extra(countryKey))
+    }
+
+    private mutating func setLaunchRegion(_ setting: LaunchRegionSetting, _ key: String, _ countryKey: String) {
+        for (name, value) in [(key + "_MODE", setting.modeOverride), (key, setting.fixed), (countryKey, setting.countryChoices)] {
+            if let index = extras.firstIndex(where: { $0.key == name }) {
+                extras[index].value = value
+            } else if !value.isEmpty {
+                extras.append((name, value))
+            }
+        }
+    }
 
     static let modeledKeys: Set<String> = [
         "UPSTREAM", "PROXY_HOST", "PROXY_PORT", "VPS_IP", "SSH_USER", "SSH_PORT", "SSH_IDENTITY", "SSH_FORWARD",

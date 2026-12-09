@@ -10,8 +10,9 @@ struct TerminalIntegrationSection: View {
 
     private var removing: Bool { selection.isEmpty }
     private var action: String {
-        removing ? L("Disable terminal integration", "Отключить интеграцию с терминалом")
-                 : L("Set up terminal launch checks", "Настроить проверку запуска в терминале")
+        if removing { return L("Disable terminal integration", "Отключить интеграцию с терминалом") }
+        if setup?.needsUpdate == true { return L("Update terminal integration", "Обновить интеграцию с терминалом") }
+        return L("Set up terminal launch checks", "Настроить проверку запуска в терминале")
     }
 
     var body: some View {
@@ -32,7 +33,7 @@ struct TerminalIntegrationSection: View {
                 )).disabled(setup == nil)
             }
             Button(action) { confirming = true }
-                .disabled(setup == nil || selection == setup?.clients)
+                .disabled(setup == nil || (selection == setup?.clients && setup?.needsUpdate != true))
             if let error {
                 Text(error).foregroundStyle(.red)
             } else if configured {
@@ -42,8 +43,8 @@ struct TerminalIntegrationSection: View {
         } header: {
             Text(L("Terminal", "Терминал"))
         } footer: {
-            Text(L("Applies to new interactive zsh shells. If you set ZDOTDIR in zsh, choose that folder. An existing alias or function is kept and reported in the terminal. For scripts and other launch methods, use tunlock run -- command.",
-                   "Действует в новых интерактивных оболочках zsh. Если ZDOTDIR задан в zsh, выберите эту папку. Существующий алиас или функция сохраняются, в терминале появится сообщение. Для скриптов и других способов запуска используйте tunlock run -- команда."))
+            Text(L("Applies to new interactive zsh shells. If you set ZDOTDIR in zsh, choose that folder. Tunlock wraps simple aliases and preserves their arguments and environment. The terminal reports aliases and functions it cannot wrap. For scripts and other launch methods, use tunlock run -- command.",
+                   "Действует в новых интерактивных оболочках zsh. Если ZDOTDIR задан в zsh, выберите эту папку. Tunlock оборачивает простые алиасы с сохранением аргументов и переменных окружения. О неподдерживаемых алиасах и функциях сообщает в терминале. Для скриптов и других способов запуска используйте tunlock run -- команда."))
         }
         .onAppear(perform: reload)
         .alert(action, isPresented: $confirming) {

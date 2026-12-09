@@ -405,8 +405,11 @@ In **Settings → General → Terminal**, select `codex`, `claude`, or both,
 review the startup file, and confirm **Set up terminal launch checks**. Open a
 new interactive zsh to use the commands through `tunlock run` with the current
 configuration. If you set `ZDOTDIR` in zsh, choose that startup folder in the
-app. The terminal reports any command it skips because an alias or function
-already exists.
+app. Tunlock wraps simple aliases to an executable, including literal
+environment assignments and arguments. The active profile's selected locale
+and time zone take precedence. The terminal reports forms it cannot wrap,
+such as shell functions and aliases with pipelines or shell substitutions.
+For an older managed block, confirm **Update terminal integration** first.
 Clear both selections and confirm to remove the Tunlock block. For scripts
 and other shells, call `tunlock run -- command` explicitly.
 
@@ -417,9 +420,26 @@ each setting comes from the active configuration or is inherited. Tunlock prints
 the configuration path, verified exit country, and each value and its source
 on stderr before launch.
 `--quiet` suppresses that summary. The variables apply to the command and its
-children. The client decides which settings it uses.
+children. For `codex`, Tunlock also passes configured values to its command
+tool, which can run on a shared server and reset the shell locale. The client
+decides which settings its interface uses.
 
-Set `RUN_LOCALE` and `RUN_TIMEZONE` in `tunlock.conf` for fixed values. Enable
+In Tunlock Settings → General → **Launch region**, choose **Same as system**,
+**By exit country**, or **Manual** independently for the locale and time zone.
+The country mode uses a fresh check of the active exit. Choose a suggested
+value to save it for that country, then click **Save and apply**. Until you
+choose, the command inherits that part of its environment, except when the
+country has a single time zone. The next protected launch checks its own exit
+and uses the choices for that country. macOS region settings stay the same.
+**Launch preview** shows the effective locale, macOS language, local time, and
+IANA time zone for the current selection before saving. The preview shows
+inherited values from the app's environment. A terminal may inherit different
+values, which `tunlock run` displays when it starts the command.
+
+Set `RUN_LOCALE` and `RUN_TIMEZONE` in `tunlock.conf` for fixed values. Set
+`RUN_LOCALE_MODE` and `RUN_TIMEZONE_MODE` to `system`, `country`, or `manual`
+to select the source independently. When a mode is omitted, a fixed value
+takes precedence for that setting. Enable
 `RUN_BY_COUNTRY=yes` to fill missing settings from the country in the fresh
 exit check. Tunlock suggests installed UTF-8 locales and inherits the locale
 until you confirm one in `RUN_COUNTRY_LOCALES`, for example
@@ -427,7 +447,7 @@ until you confirm one in `RUN_COUNTRY_LOCALES`, for example
 single IANA time zone automatically. For multiple zones, choose one from the
 reported list in `RUN_COUNTRY_TIMEZONES`, for example
 `RUN_COUNTRY_TIMEZONES="CA=America/Toronto"`. Each unavailable setting is
-inherited with an explanation. Flags override fixed profile values. Apply
+inherited with an explanation. CLI flags override the configured modes. Apply
 configuration changes in the app or use the standalone installation steps below.
 
 Use **Open ChatGPT through Tunlock…** in the menu bar to review the settings
