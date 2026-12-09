@@ -138,12 +138,16 @@ struct LaunchRegionSection: View {
         let mode = setting.mode(legacyByCountry: config.runByCountry)
         let installed = mode == .manual ? installedValues(field, fixed: setting.fixed) : nil
         let country = preview?["country"]
+        let candidates = countryCandidates(field)
         let value = setting.previewValue(mode: mode, installed: installed, country: country,
-                                         candidates: countryCandidates(field), useSingleCandidate: field == .timeZone)
+                                         candidates: candidates, useSingleCandidate: field == .timeZone)
         switch value {
         case .explicit(let identifier):
             return (identifier, mode == .country ? L("Exit country", "По стране выхода") : LaunchRegionMode.manual.title)
         case .inherited:
+            if mode == .country, !candidates.isEmpty {
+                return (inherited, L("From the environment until a choice is made", "Из окружения до выбора"))
+            }
             return (inherited, L("Inherited", "Из окружения"))
         case .pending:
             return (nil, mode == .country ? L("Awaiting verified exit", "Ожидается подтверждение выхода")
@@ -222,20 +226,23 @@ struct LaunchRegionSection: View {
                 note(L("The country's only time zone is selected automatically.",
                        "Единственный пояс для этой страны подставляется автоматически."))
             } else {
-                let selection = Binding(
-                    get: {
-                        let choice = setting.wrappedValue.choice(for: country)
-                        return candidates.contains(choice) ? choice : ""
-                    },
-                    set: { setting.wrappedValue.setChoice($0, for: country) }
-                )
-                Picker(L("Choice for this country", "Выбор для этой страны"), selection: selection) {
-                    Text(L("Inherit", "Наследовать")).tag("")
-                    ForEach(candidates, id: \.self) { Text($0).tag($0) }
-                }
-                if selection.wrappedValue.isEmpty {
-                    note(L("Inherits the launch environment until you choose a value.",
-                           "До выбора значения наследуется окружение запуска."))
+                let choice = setting.wrappedValue.choice(for: country)
+                let title = field == .locale ? L("Locale for this country", "Локаль для этой страны")
+                    : L("Time zone for this country", "Часовой пояс для этой страны")
+                let label = candidates.contains(choice) ? choice : L("Choose…", "Выбрать…")
+                LabeledContent(title) {
+                    Menu(label) {
+                        ForEach(candidates, id: \.self) { candidate in
+                            Button {
+                                setting.wrappedValue.setChoice(candidate, for: country)
+                            } label: {
+                                if candidate == choice { Label(candidate, systemImage: "checkmark") }
+                                else { Text(candidate) }
+                            }
+                        }
+                    }
+                    .accessibilityLabel(title)
+                    .accessibilityValue(label)
                 }
             }
         } else if preview != nil {
