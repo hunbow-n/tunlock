@@ -1,5 +1,4 @@
-// Tests TunConfig (the app's model of tunlock.conf) without any UI.
-// Built with app/Sources/Tunlock/{Backend,L10n,Net}.swift by tests/swift-model.sh.
+// Tests the app's models without any UI. Built by tests/swift-model.sh.
 import Foundation
 
 var failures = 0
@@ -75,6 +74,8 @@ enum ConfigModelTests {
         check("built-in TUN: off by default", !TunConfig.parse(c.render()).builtinTun)
         let lf = LeakOutput("PASS a\nUNCONFIRMED=ipv4 udp\nRESULT=pass\n")
         check("leak test: LF line breaks too", lf.unconfirmed == ["ipv4", "udp"] && lf.lines == ["PASS a"])
+        do { try testTerminalIntegration() }
+        catch { check("terminal integration: \(error)", false) }
         exit(failures == 0 ? 0 : 1)
     }
 }
