@@ -405,8 +405,11 @@ In **Settings → General → Terminal**, select `codex`, `claude`, or both,
 review the startup file, and confirm **Set up terminal launch checks**. Open a
 new interactive zsh to use the commands through `tunlock run` with the current
 configuration. If you set `ZDOTDIR` in zsh, choose that startup folder in the
-app. The terminal reports any command it skips because an alias or function
-already exists.
+app. Tunlock wraps simple aliases to an executable, including literal
+environment assignments and arguments. The active profile's selected locale
+and time zone take precedence. The terminal reports forms it cannot wrap,
+such as shell functions and aliases with pipelines or shell substitutions.
+For an older managed block, confirm **Update terminal integration** first.
 Clear both selections and confirm to remove the Tunlock block. For scripts
 and other shells, call `tunlock run -- command` explicitly.
 

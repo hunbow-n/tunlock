@@ -37,6 +37,7 @@ struct TerminalIntegration {
     let file: URL
     let target: URL
     let clients: Set<Client>
+    let needsUpdate: Bool
     private let source: String
     private let lines: [String]
     private let block: ClosedRange<Int>?
@@ -62,17 +63,21 @@ struct TerminalIntegration {
         let ends = lines.indices.filter { lines[$0] == Self.end }
         if starts.isEmpty, ends.isEmpty {
             clients = []
+            needsUpdate = false
             block = nil
             return
         }
         guard starts.count == 1, ends.count == 1, let first = starts.first,
               let last = ends.first, first < last else { throw EditError.invalidBlock }
         let body = lines[(first + 1)..<last].joined(separator: "\n")
-        let choices: [Set<Client>] = [[.codex], [.claude], [.codex, .claude]]
-        guard let selection = choices.first(where: { Self.script($0) == body }) else {
+        let current = Set(Client.allCases.filter { body.contains(Self.script([$0])) })
+        let legacy = current.isEmpty
+        let selection = legacy ? Set(Client.allCases.filter { body.contains(Self.script([$0], legacy: true)) }) : current
+        guard !selection.isEmpty, Self.script(selection, legacy: legacy) == body else {
             throw EditError.invalidBlock
         }
         clients = selection
+        needsUpdate = legacy
         block = first...last
     }
 
@@ -81,7 +86,7 @@ struct TerminalIntegration {
         guard current.target == target, current.source.utf8.elementsEqual(source.utf8) else {
             throw EditError.changed
         }
-        guard selection != clients else { return }
+        guard selection != clients || needsUpdate else { return }
         var updated = lines
         if let block {
             if selection.isEmpty {
@@ -103,10 +108,10 @@ struct TerminalIntegration {
         try Data(updated.joined(separator: "\n").utf8).write(to: target, options: .atomic)
     }
 
-    private static func script(_ selection: Set<Client>) -> String {
+    private static func script(_ selection: Set<Client>, legacy: Bool = false) -> String {
         Client.allCases.filter { selection.contains($0) }.map { client in
             let name = client.rawValue
-            return """
+            let functionBlock = """
             if (( ${+aliases[\(name)]} || ${+galiases[\(name)]} || ${+functions[\(name)]} )); then
                 builtin print -ru2 -- 'Tunlock: \(name): existing zsh alias or function kept'
             else
@@ -120,6 +125,40 @@ struct TerminalIntegration {
                 }
             fi
             """
+            if legacy { return functionBlock }
+            return #"""
+            if () {
+                local name=$1 word executable
+                (( ${+aliases[$name]} && ! ${+galiases[$name]} && ! ${+functions[$name]} )) || return 1
+                local definition=${aliases[$name]} MATCH MBEGIN MEND
+                [[ $definition != *$'\n'* && $definition != *[[:space:]] ]] || return 1
+                local literal='^([[:alnum:]_./=:@,+%-]|'"'[^']*'"'|"[^"$`\\]*"|\\.)+$'
+                local assignment='^[A-Za-z_][A-Za-z0-9_]*='
+                local -a words launch match mbegin mend
+                words=( "${(@z)definition}" )
+                for word in "${words[@]}"; do
+                    [[ $word =~ $literal ]] || return 1
+                done
+                if [[ ${words[1]-} == env || ${words[1]-} == /usr/bin/env ]]; then shift words; fi
+                launch=( '\#(Paths.cli)' run )
+                while [[ ${words[1]-} =~ $assignment ]]; do
+                    launch+=( --launch-env "${(Q)words[1]}" )
+                    shift words
+                done
+                (( $#words )) || return 1
+                executable=${(Q)words[1]}
+                [[ -n $executable && $executable != -* ]] || return 1
+                if [[ $executable != "$name" && $executable != */* ]]; then
+                    [[ $(builtin whence -w -- "$executable") == "$executable: command" ]] || return 1
+                fi
+                launch+=( -- "${(@Q)words}" )
+                builtin alias -- "$name=${(j: :)${(@qq)launch}}"
+            } '\#(name)'; then
+                :
+            else
+            \#(functionBlock)
+            fi
+            """#
         }.joined(separator: "\n")
     }
 }

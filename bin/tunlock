@@ -1878,6 +1878,9 @@ codex_env_override() {
 cmd_run() {
   local timeout=30 quiet=0 run_locale='' run_tz=''
   local preview=0 expected_region=''
+  local launch_path=$USER_PATH launch_zdotdir=${ZDOTDIR+set:}${ZDOTDIR-}
+  local inherited_lang=${LANG-<unset>} inherited_lc=${LC_ALL-<unset>} inherited_tz=${TZ-<unset>}
+  local -a launch_env=()
   while (( $# )); do
     case $1 in
       -q | --quiet) quiet=1; shift ;;
@@ -1887,6 +1890,17 @@ cmd_run() {
                 run_locale=$2; shift 2 ;;
       --timezone) [[ -n ${2:-} && $2 != -* ]] || { echo "tunlock run: --timezone takes an IANA time zone" >&2; return 2; }
                   run_tz=$2; shift 2 ;;
+      --launch-env)
+        [[ ${2:-} =~ ^[A-Za-z_][A-Za-z0-9_]*= ]] || { echo "tunlock run: --launch-env takes NAME=value" >&2; return 2; }
+        launch_env+=("$2")
+        case ${2%%=*} in
+          PATH) launch_path=${2#*=} ;;
+          LANG) inherited_lang=${2#*=} ;;
+          LC_ALL) inherited_lc=${2#*=} ;;
+          TZ) inherited_tz=${2#*=} ;;
+          ZDOTDIR) launch_zdotdir=set:${2#*=} ;;
+        esac
+        shift 2 ;;
       --preview-region) preview=1; shift ;;
       --expect-region) [[ ${2:-} =~ ^[a-f0-9]{64}$ ]] || { echo "tunlock run: invalid region fingerprint" >&2; return 2; }
                        expected_region=$2; shift 2 ;;
@@ -1895,7 +1909,7 @@ cmd_run() {
     esac
   done
   if (( preview )); then
-    [[ $# == 0 && -z $expected_region ]] || { echo "tunlock run: preview takes no command or fingerprint" >&2; return 2; }
+    [[ $# == 0 && -z $expected_region && ! ${launch_env[0]+set} ]] || { echo "tunlock run: preview takes no command, fingerprint or launch environment" >&2; return 2; }
   elif (( $# == 0 )); then
     echo "usage: $RUN_USAGE" >&2
     return 2
@@ -1911,7 +1925,7 @@ cmd_run() {
   fi
   local bin
   if (( ! preview )); then
-    bin=$(PATH=$USER_PATH command -v -- "$1" || true)
+    bin=$(PATH=$launch_path command -v -- "$1" || true)
     [[ -n $bin ]] || { echo "tunlock run: $1: command not found" >&2; return 127; }
   fi
   run_refuse() { echo "tunlock run: not started: $*" >&2; return "$RUN_REFUSED"; }
@@ -2021,7 +2035,7 @@ cmd_run() {
     fi
   fi
 
-  local shown_lang=${run_locale:-${LANG-<unset>}} shown_lc=${run_locale:-${LC_ALL-<unset>}} shown_tz=${run_tz:-${TZ-<unset>}}
+  local shown_lang=${run_locale:-$inherited_lang} shown_lc=${run_locale:-$inherited_lc} shown_tz=${run_tz:-$inherited_tz}
   if (( preview )) || [[ -n $expected_region ]]; then
     local ip region
     ip=$(run_get egress_ip)
@@ -2046,6 +2060,13 @@ cmd_run() {
   [[ -z $run_locale ]] || export LANG="$run_locale" LC_ALL="$run_locale"
   [[ -z $run_tz ]] || export TZ="$run_tz"
   export PATH=$USER_PATH
+  local -a launch=("$bin")
+  if [[ ${launch_env[0]+set} ]]; then
+    # Alias assignments belong to the child. They must never affect the guard check.
+    [[ -z $run_locale ]] || launch_env+=("LANG=$run_locale" "LC_ALL=$run_locale")
+    [[ -z $run_tz ]] || launch_env+=("TZ=$run_tz")
+    launch=(/usr/bin/env -- "${launch_env[@]}" "$bin")
+  fi
   if [[ ${bin##*/} == codex && ( -n $run_locale || -n $run_tz ) ]]; then
     local -a codex_options=()
     if [[ -n $run_tz ]]; then
@@ -2058,12 +2079,12 @@ cmd_run() {
         startup_dir=$PREFIX/libexec/tunlock/codex-zsh
       [[ -r $startup_dir/.zshenv ]] || { run_refuse "the Codex locale helper is missing; update and apply Tunlock"; return; }
       codex_options+=(--config "$(codex_env_override ZDOTDIR "$startup_dir")"
-                      --config "$(codex_env_override TUNLOCK_CODEX_ZDOTDIR "${ZDOTDIR+set:}${ZDOTDIR-}")"
+                      --config "$(codex_env_override TUNLOCK_CODEX_ZDOTDIR "$launch_zdotdir")"
                       --config "$(codex_env_override TUNLOCK_CODEX_LOCALE "$run_locale")")
     fi
-    exec "$bin" "${codex_options[@]}" "${@:2}"
+    exec "${launch[@]}" "${codex_options[@]}" "${@:2}"
   fi
-  exec "$bin" "${@:2}"
+  exec "${launch[@]}" "${@:2}"
 }
 
 age() { local s=$1; (( s < 120 )) && echo "${s}s" || echo "$((s / 60))m"; }

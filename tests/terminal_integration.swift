@@ -67,12 +67,18 @@ func testTerminalIntegration() throws {
     try files.removeItem(at: rc)
 
     try executable("tunlock", """
-        [ "$1" = run ] && [ "$2" = -- ] || exit 99
-        shift 2
+        [ "$1" = run ] || exit 99
+        shift
         if [ "$PROTECTED" = no ]; then
             echo 'tunlock run: not started: off' >&2
             exit 125
         fi
+        while [ "$1" = --launch-env ]; do
+            export "$2"
+            shift 2
+        done
+        [ "$1" = -- ] || exit 99
+        shift
         TZ=Europe/Amsterdam LANG=nl_NL.UTF-8 exec "$@"
         """)
     try executable("codex", """
@@ -101,4 +107,54 @@ func testTerminalIntegration() throws {
           conflicts.0 == 0 && conflicts.1.contains("codex: existing zsh alias or function kept") &&
           conflicts.1.contains("claude: existing zsh alias or function kept") &&
           conflicts.1.contains("user-alias\nclaude ()") && conflicts.1.contains("\t:\n"))
+
+    try executable("claude", """
+        printf '<%s>|<%s>|<%s>|<%s>\\n' "$BROWSER" "$1" "$2" "$3"
+        """)
+    let aliases = """
+        alias codex="env client='existing assignment' codex 'a b'"
+        alias claude="BROWSER='open with spaces' claude --model 'model name'"
+
+        """
+    try Data((aliases + script).utf8).write(to: rc)
+    let aliasedClaude = try shell("claude 'user argument'")
+    let aliasedCodex = try shell(#"codex '$x' ''"#)
+    check("terminal: all integrated aliases keep environment and quoted arguments behind the check",
+          aliasedClaude == (0, "<open with spaces>|<--model>|<model name>|<user argument>\n") &&
+          aliasedCodex == (7, "<nl_NL.UTF-8>|<Europe/Amsterdam>|<existing assignment>|<a b>|<$x>|<>\n"))
+    let blockedAlias = try shell("claude", protected: false)
+    check("terminal: an aliased client is refused when protection is off",
+          blockedAlias == (125, "tunlock run: not started: off\n"))
+    try Data(("alias claude='claude | cat'\n" + script).utf8).write(to: rc)
+    let pipeline = try shell("builtin alias -- claude")
+    check("terminal: a pipeline alias remains unchanged and is reported",
+          pipeline.0 == 0 && pipeline.1.contains("claude: existing zsh alias or function kept") &&
+          pipeline.1.contains("claude | cat"))
+
+    let legacy = """
+        \(aliases)# >>> Tunlock zsh >>>
+        if (( ${+aliases[claude]} || ${+galiases[claude]} || ${+functions[claude]} )); then
+            builtin print -ru2 -- 'Tunlock: claude: existing zsh alias or function kept'
+        else
+            function 'claude' {
+                builtin set -- "$(builtin whence -p -- 'claude')" "$@"
+                if [[ -z "$1" ]]; then
+                    builtin print -ru2 -- 'Tunlock: claude: executable not found in PATH'
+                    return 127
+                fi
+                '\(Paths.cli)' run -- "$@"
+            }
+        fi
+        # <<< Tunlock zsh <<<
+
+        """
+    try Data(legacy.utf8).write(to: rc)
+    let old = try integration()
+    try old.save(old.clients)
+    let migrated = try integration()
+    check("terminal: the original managed block upgrades with the same selection",
+          old.needsUpdate && migrated.clients == [.claude] && !migrated.needsUpdate)
+    try migrated.save([])
+    let restoredAliases = try String(contentsOf: rc, encoding: .utf8)
+    check("terminal: disabling restores the original alias declarations", restoredAliases == aliases)
 }

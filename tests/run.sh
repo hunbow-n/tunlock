@@ -640,6 +640,12 @@ run_case : -- --quiet --timeout 5 -- "$hook.codex/codex" q
 expect_eq "run: inherited region passes Codex arguments unchanged" \
   "$(cat "$STUB/run.rc") $(cat "$STUB/run.out")" "7 q|"
 rm -rf "$STUB"
+run_case 'echo RUN_TIMEZONE=UTC >> "$STUB/conf"' -- --quiet --timeout 5 \
+  --launch-env 'BROWSER=browser with spaces' --launch-env 'TUNLOCK_CONF=/child-only' --launch-env 'TZ=Europe/Moscow' -- \
+  /bin/bash -c 'printf "%s|%s|%s" "$BROWSER" "$TUNLOCK_CONF" "$TZ"'
+expect_eq "run: alias assignments reach only the verified child and the profile zone takes precedence" \
+  "$(cat "$STUB/run.rc") $(cat "$STUB/run.out")" "0 browser with spaces|/child-only|UTC"
+rm -rf "$STUB"
 printf '%s\n' 'export CODEX_PROBE_ZSHENV=read LANG=C LC_ALL=C' > "$hook.zdotdir/.zshenv"
 printf '%s\n' 'export CODEX_PROBE_ZPROFILE=read' > "$hook.zdotdir/.zprofile"
 expect_eq "run: Codex zsh startup keeps the user files and restores the selected locale" \
