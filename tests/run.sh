@@ -619,6 +619,14 @@ run_region_case 'printf "%s\n" RUN_BY_COUNTRY=yes RUN_LOCALE=POSIX RUN_TIMEZONE=
 expect_eq "run: the flag overrides the profile and the profile overrides the country" \
   "$(cat "$STUB/run.rc") $(grep -cF 'LANG=POSIX LC_ALL=POSIX (profile), TZ=UTC (--timezone)' "$STUB/run.out") $(tail -1 "$STUB/run.out")" "0 1 POSIX|POSIX|UTC"
 rm -rf "$STUB"
+run_region_case 'printf "%s\n" RUN_BY_COUNTRY=yes RUN_LOCALE_MODE=system RUN_LOCALE=POSIX RUN_TIMEZONE_MODE=country RUN_TIMEZONE=America/New_York >> "$STUB/conf"' --quiet
+expect_eq "run: system locale and country zone independently override legacy settings" \
+  "$(cat "$STUB/run.rc") $(cat "$STUB/run.out")" "0 C|C|Europe/Amsterdam"
+rm -rf "$STUB"
+run_region_case 'echo CA > "$STUB/egress_country"; printf "%s\n" RUN_LOCALE_MODE=country RUN_TIMEZONE_MODE=manual RUN_TIMEZONE=UTC "RUN_COUNTRY_LOCALES=\"NL=nl_NL.UTF-8 CA=fr_CA.UTF-8\"" >> "$STUB/conf"' --quiet
+expect_eq "run: country locale and manual zone work without the legacy toggle" \
+  "$(cat "$STUB/run.rc") $(cat "$STUB/run.out")" "0 fr_CA.UTF-8|fr_CA.UTF-8|UTC"
+rm -rf "$STUB"
 run_region_case 'echo ZZ > "$STUB/egress_country"; echo RUN_BY_COUNTRY=yes >> "$STUB/conf"'
 expect_eq "run: an unrecognized country falls back independently and explains both omissions" \
   "$(cat "$STUB/run.rc") $(grep -cF 'no installed UTF-8 locale for ZZ' "$STUB/run.out") $(grep -cF 'no time zone for ZZ' "$STUB/run.out") $(tail -1 "$STUB/run.out")" "0 1 1 C|C|UTC"
@@ -631,6 +639,8 @@ run_case 'echo RUN_TIMEZONE=Europe/Amsterdam >> "$STUB/conf"' -- --timeout 5 --p
 region=$(awk -F= '$1 == "region" { print $2 }' "$STUB/run.out")
 expect_eq "run: the preview reports confirmed settings and allows no command" \
   "$(cat "$STUB/run.rc") ${#region} $(grep -cF 'timezone=Europe/Amsterdam' "$STUB/run.out")" "0 64 1"
+expect_eq "run: the preview exposes selectable options even with automatic modes off" \
+  "$(grep -cF 'country_locales=nl_NL.UTF-8' "$STUB/run.out") $(grep -cFx 'country_timezones=Europe/Amsterdam' "$STUB/run.out")" "1 1"
 rm -rf "$STUB"
 run_case 'echo RUN_TIMEZONE=Europe/Amsterdam >> "$STUB/conf"' -- --timeout 5 --quiet --expect-region "$region" -- "$hook.prog" launched
 expect_eq "run: fresh checks with matching settings permit a reviewed launch" \

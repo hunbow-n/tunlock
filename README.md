@@ -419,7 +419,18 @@ on stderr before launch.
 `--quiet` suppresses that summary. The variables apply to the command and its
 children. The client decides which settings it uses.
 
-Set `RUN_LOCALE` and `RUN_TIMEZONE` in `tunlock.conf` for fixed values. Enable
+In Tunlock Settings → General → **Launch region**, choose **Same as system**,
+**By exit country**, or **Manual** independently for the locale and time zone.
+The country mode uses a fresh check of the active exit. Choose a suggested
+value to save it for that country, then click **Save and apply**. Until you
+choose, the command inherits that part of its environment, except when the
+country has a single time zone. The next protected launch checks its own exit
+and uses the choices for that country. macOS region settings stay the same.
+
+Set `RUN_LOCALE` and `RUN_TIMEZONE` in `tunlock.conf` for fixed values. Set
+`RUN_LOCALE_MODE` and `RUN_TIMEZONE_MODE` to `system`, `country`, or `manual`
+to select the source independently. When a mode is omitted, a fixed value
+takes precedence for that setting. Enable
 `RUN_BY_COUNTRY=yes` to fill missing settings from the country in the fresh
 exit check. Tunlock suggests installed UTF-8 locales and inherits the locale
 until you confirm one in `RUN_COUNTRY_LOCALES`, for example
@@ -427,7 +438,7 @@ until you confirm one in `RUN_COUNTRY_LOCALES`, for example
 single IANA time zone automatically. For multiple zones, choose one from the
 reported list in `RUN_COUNTRY_TIMEZONES`, for example
 `RUN_COUNTRY_TIMEZONES="CA=America/Toronto"`. Each unavailable setting is
-inherited with an explanation. Flags override fixed profile values. Apply
+inherited with an explanation. CLI flags override the configured modes. Apply
 configuration changes in the app or use the standalone installation steps below.
 
 Use **Open ChatGPT through Tunlock…** in the menu bar to review the settings

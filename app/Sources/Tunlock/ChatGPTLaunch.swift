@@ -40,11 +40,7 @@ extension StatusModel {
                          ? updateBackend : preview.output)
             return
         }
-        var values: [String: String] = [:]
-        for line in preview.output.split(separator: "\n") {
-            guard let separator = line.firstIndex(of: "=") else { continue }
-            values[String(line[..<separator])] = String(line[line.index(after: separator)...])
-        }
+        let values = parseRegionPreview(preview.output)
         guard let fingerprint = values["region"], fingerprint.range(of: "^[a-f0-9]{64}$", options: .regularExpression) != nil,
               let profile = values["profile"], let ip = values["ip"], !ip.isEmpty,
               let lang = values["lang"], let lc = values["lc_all"], let localeSource = values["locale_source"],

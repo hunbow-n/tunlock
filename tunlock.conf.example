@@ -77,6 +77,10 @@ PROBE_INTERVAL=30
 # Explicit CLI flags override these fixed values.
 #RUN_LOCALE=en_US.UTF-8
 #RUN_TIMEZONE=America/New_York
+# Select system, country or manual independently. If omitted, a fixed value
+# wins, then RUN_BY_COUNTRY applies to that setting.
+#RUN_LOCALE_MODE=system
+#RUN_TIMEZONE_MODE=country
 # Fill missing values from the confirmed exit country (off by default).
 # Save confirmed choices as space-separated COUNTRY=value pairs.
 #RUN_BY_COUNTRY=yes

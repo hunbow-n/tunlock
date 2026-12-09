@@ -90,7 +90,12 @@ struct SettingsView: View {
                 ActivityView()
                     .tabItem { Text(L("Activity", "Журнал")) }.tag(Tab.activity)
 
-                Form { behaviourSection; TerminalIntegrationSection(); dangerSection }
+                Form {
+                    LaunchRegionSection(config: $config, visible: tab == .general)
+                    behaviourSection
+                    TerminalIntegrationSection()
+                    dangerSection
+                }
                     .formStyle(.grouped)
                     .tabItem { Text(L("General", "Общие")) }.tag(Tab.general)
             }
@@ -665,6 +670,12 @@ struct SettingsView: View {
         }
         if config.exitMode != .ip, config.expectedCountry.count != 2 {
             return (L("Enter the exit's two-letter country code", "Укажите двухбуквенный код страны выхода"), .exit)
+        }
+        if config.launchLocale.mode(legacyByCountry: config.runByCountry) == .manual, config.launchLocale.fixed.isEmpty {
+            return (L("Choose a locale", "Выберите локаль"), .general)
+        }
+        if config.launchTimeZone.mode(legacyByCountry: config.runByCountry) == .manual, config.launchTimeZone.fixed.isEmpty {
+            return (L("Choose a time zone", "Выберите часовой пояс"), .general)
         }
         return nil
     }
