@@ -6,4 +6,8 @@ if [[ -f $STUB/probe_ifconfig ]]; then cp "$STUB/probe_ifconfig" "$STUB/ifconfig
 if [[ -s $STUB/probe_delay ]]; then touch "$STUB/probing"; sleep "$(cat "$STUB/probe_delay")"; fi
 [[ -s $STUB/egress ]] || exit 28
 echo "ip=$(cat "$STUB/egress")"
-echo "loc=NL"
+if [[ -f $STUB/egress_country ]]; then
+  echo "loc=$(cat "$STUB/egress_country")"
+else
+  echo "loc=NL"
+fi

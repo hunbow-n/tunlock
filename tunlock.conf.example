@@ -73,6 +73,16 @@ TUN_MASK=
 PROBE_URL=https://1.1.1.1/cdn-cgi/trace
 PROBE_INTERVAL=30
 
+# Optional regional environment for tunlock run.
+# Explicit CLI flags override these fixed values.
+#RUN_LOCALE=en_US.UTF-8
+#RUN_TIMEZONE=America/New_York
+# Fill missing values from the confirmed exit country (off by default).
+# Save confirmed choices as space-separated COUNTRY=value pairs.
+#RUN_BY_COUNTRY=yes
+#RUN_COUNTRY_LOCALES="CA=fr_CA.UTF-8 NL=nl_NL.UTF-8"
+#RUN_COUNTRY_TIMEZONES="CA=America/Toronto"
+
 # pf anchor. The default sits under Apple's "com.apple/*" anchor, so tunlock
 # never reloads the root ruleset or touches /etc/pf.conf.
 #PF_ANCHOR=com.apple/000.tunlock

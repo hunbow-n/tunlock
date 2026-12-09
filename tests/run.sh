@@ -582,11 +582,76 @@ expect_eq "run: a verified exit starts the command with its arguments and status
 expect_eq "run: says which exit was verified" "$(grep -c 'exit 203.0.113.10 verified' "$STUB/run.out")" "1"; rm -rf "$STUB"
 run_case : -- --quiet --timeout 5 -- "$hook.prog" q
 expect_eq "run: --quiet prints only the command's output" "$(cat "$STUB/run.rc") $(cat "$STUB/run.out")" "7 q|"; rm -rf "$STUB"
+LANG=C LC_ALL=C TZ=UTC run_case : -- --timeout 5 --locale POSIX --timezone Europe/Amsterdam -- \
+  /bin/bash -c 'printf "%s|%s|%s\n" "$LANG" "$LC_ALL" "$TZ"'
+expect_eq "run: manual regional settings reach the command after verification" \
+  "$(cat "$STUB/run.rc") $(tail -1 "$STUB/run.out")" "0 POSIX|POSIX|Europe/Amsterdam"
+expect_eq "run: reports the country and the source of both settings" \
+  "$(grep -c 'country NL' "$STUB/run.out") $(grep -cF 'LANG=POSIX LC_ALL=POSIX (--locale), TZ=Europe/Amsterdam (--timezone)' "$STUB/run.out")" "1 1"
+rm -rf "$STUB"
+LANG=C LC_ALL=C TZ=UTC run_case : -- --timeout 5 --timezone Europe/Amsterdam -- \
+  /bin/bash -c 'printf "%s|%s|%s\n" "$LANG" "$LC_ALL" "$TZ"'
+expect_eq "run: timezone override preserves the inherited locale" \
+  "$(cat "$STUB/run.rc") $(tail -1 "$STUB/run.out")" "0 C|C|Europe/Amsterdam"
+expect_eq "run: reports inherited locale" "$(grep -cF 'LANG=C LC_ALL=C (inherited)' "$STUB/run.out")" "1"
+rm -rf "$STUB"
+run_region_case() {
+  LANG=C LC_ALL=C TZ=UTC run_case "$1" -- --timeout 5 "${@:2}" -- \
+    /bin/bash -c 'printf "%s|%s|%s\n" "$LANG" "$LC_ALL" "$TZ"'
+}
+run_region_case 'echo RUN_BY_COUNTRY=yes >> "$STUB/conf"'
+expect_eq "run: a single-zone country suggests a locale and applies the zone" \
+  "$(cat "$STUB/run.rc") $(tail -1 "$STUB/run.out")" "0 C|C|Europe/Amsterdam"
+expect_eq "run: explains how to confirm the suggested locale" \
+  "$(grep -cF 'select for NL in RUN_COUNTRY_LOCALES: nl_NL.UTF-8' "$STUB/run.out")" "1"
+rm -rf "$STUB"
+run_region_case 'echo CA > "$STUB/egress_country"; echo RUN_BY_COUNTRY=yes >> "$STUB/conf"'
+expect_eq "run: the fresh CA answer replaces the previous NL country" \
+  "$(cat "$STUB/run.rc") $(grep -cF 'country CA' "$STUB/run.out") $(tail -1 "$STUB/run.out")" "0 1 C|C|UTC"
+expect_eq "run: offers options for a multilingual country with multiple time zones" \
+  "$(grep -cF 'en_CA.UTF-8' "$STUB/run.out") $(grep -cF 'fr_CA.UTF-8' "$STUB/run.out") $(grep -cF 'select for CA in RUN_COUNTRY_TIMEZONES:' "$STUB/run.out")" "1 1 1"
+rm -rf "$STUB"
+run_region_case 'echo CA > "$STUB/egress_country"; printf "%s\n" RUN_BY_COUNTRY=yes "RUN_COUNTRY_LOCALES=\"NL=nl_NL.UTF-8 CA=fr_CA.UTF-8\"" "RUN_COUNTRY_TIMEZONES=CA=America/Toronto" >> "$STUB/conf"' --quiet
+expect_eq "run: uses saved choices for the fresh exit country" \
+  "$(cat "$STUB/run.rc") $(cat "$STUB/run.out")" "0 fr_CA.UTF-8|fr_CA.UTF-8|America/Toronto"
+rm -rf "$STUB"
+run_region_case 'printf "%s\n" RUN_BY_COUNTRY=yes RUN_LOCALE=POSIX RUN_TIMEZONE=America/New_York >> "$STUB/conf"' --timezone UTC
+expect_eq "run: the flag overrides the profile and the profile overrides the country" \
+  "$(cat "$STUB/run.rc") $(grep -cF 'LANG=POSIX LC_ALL=POSIX (profile), TZ=UTC (--timezone)' "$STUB/run.out") $(tail -1 "$STUB/run.out")" "0 1 POSIX|POSIX|UTC"
+rm -rf "$STUB"
+run_region_case 'echo ZZ > "$STUB/egress_country"; echo RUN_BY_COUNTRY=yes >> "$STUB/conf"'
+expect_eq "run: an unrecognized country falls back independently and explains both omissions" \
+  "$(cat "$STUB/run.rc") $(grep -cF 'no installed UTF-8 locale for ZZ' "$STUB/run.out") $(grep -cF 'no time zone for ZZ' "$STUB/run.out") $(tail -1 "$STUB/run.out")" "0 1 1 C|C|UTC"
+rm -rf "$STUB"
+run_region_case ': > "$STUB/egress_country"; printf "%s\n" RUN_BY_COUNTRY=yes RUN_TIMEZONE=America/New_York >> "$STUB/conf"'
+expect_eq "run: with no country, uses the fixed profile zone and inherits the locale" \
+  "$(cat "$STUB/run.rc") $(grep -cF 'inherited: exit country unavailable' "$STUB/run.out") $(tail -1 "$STUB/run.out")" "0 1 C|C|America/New_York"
+rm -rf "$STUB"
+run_case 'echo RUN_TIMEZONE=Europe/Amsterdam >> "$STUB/conf"' -- --timeout 5 --preview-region
+region=$(awk -F= '$1 == "region" { print $2 }' "$STUB/run.out")
+expect_eq "run: the preview reports confirmed settings and allows no command" \
+  "$(cat "$STUB/run.rc") ${#region} $(grep -cF 'timezone=Europe/Amsterdam' "$STUB/run.out")" "0 64 1"
+rm -rf "$STUB"
+run_case 'echo RUN_TIMEZONE=Europe/Amsterdam >> "$STUB/conf"' -- --timeout 5 --quiet --expect-region "$region" -- "$hook.prog" launched
+expect_eq "run: fresh checks with matching settings permit a reviewed launch" \
+  "$(cat "$STUB/run.rc") $(cat "$STUB/run.out")" "7 launched|"
+rm -rf "$STUB"
+run_case 'echo RUN_TIMEZONE=Europe/Amsterdam >> "$STUB/conf"; echo CA > "$STUB/egress_country"' -- \
+  --timeout 5 --quiet --expect-region "$region" -- "$hook.prog" must-not-launch
+expect_eq "run: changed exit refuses a previously reviewed launch" "$(rr 'region_changed')" "125 1"
+rm -rf "$STUB"
+run_case 'echo direct > "$STUB/db/mode"' -- --timeout 5 --preview-region
+expect_eq "run: a preview also requires protection" "$(rr 'not started: off')" "125 1"
+rm -rf "$STUB"
+expect_eq "run: rejects an unknown locale" \
+  "$(TUNLOCK_TEST_PATH=$STUBS $T run --locale no_such_locale -- /usr/bin/true 2>/dev/null; echo $?)" "2"
+expect_eq "run: rejects a time zone path outside zoneinfo" \
+  "$(TUNLOCK_TEST_PATH=$STUBS $T run --timezone /etc/localtime -- /usr/bin/true 2>/dev/null; echo $?)" "2"
 mkdir -p "$hook.bin"; cp "$hook.prog" "$hook.bin/myprog"
 PATH=$hook.bin:$PATH run_case : -- --quiet --timeout 5 -- myprog p
 expect_eq "run: the command is looked up in the caller's PATH" "$(cat "$STUB/run.rc") $(cat "$STUB/run.out")" "7 p|"
 rm -rf "$STUB" "$hook.bin"
-run_case 'echo direct > "$STUB/db/mode"' -- --timeout 5 -- "$hook.prog"
+run_case 'echo direct > "$STUB/db/mode"' -- --timeout 5 --locale POSIX --timezone Europe/Amsterdam -- "$hook.prog"
 expect_eq "run: direct mode refuses at once" "$(rr 'not started: off')" "125 1"; rm -rf "$STUB"
 run_case 'echo 198.51.100.9 > "$STUB/egress"' -- --timeout 5 -- "$hook.prog"
 expect_eq "run: an unexpected exit refuses at once" "$(rr 'not started: exit_mismatch')" "125 1"; rm -rf "$STUB"
