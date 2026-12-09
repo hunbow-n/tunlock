@@ -4,6 +4,10 @@
 printf '%s\n' "$*" >> "$STUB/probe_calls"
 if [[ -f $STUB/probe_ifconfig ]]; then cp "$STUB/probe_ifconfig" "$STUB/ifconfig.txt"; fi
 if [[ -s $STUB/probe_delay ]]; then touch "$STUB/probing"; sleep "$(cat "$STUB/probe_delay")"; fi
+# A SOCKS5 proxy that refuses the credentials: sing-box logs it, the probe gets nothing.
+if [[ -f $STUB/auth_reject ]]; then
+  echo "+0000 2026-01-01 00:00:00 ERROR [1 500ms] connection: open connection to 192.0.2.1:443 using outbound/socks[proxy]: socks5: incorrect user name or password" >> "$STUB/tun.log"
+fi
 [[ -s $STUB/egress ]] || exit 28
 echo "ip=$(cat "$STUB/egress")"
 if [[ -f $STUB/egress_country ]]; then

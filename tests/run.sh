@@ -116,7 +116,7 @@ guard_setup() {
 }
 gt() { # ticks [between-hook]
   TUNLOCK_TEST_PATH=$STUBS TUNLOCK_CONF=$STUB/conf TUNLOCK_STATE_DIR=$STUB/db TUNLOCK_RUN_DIR=$STUB/run \
-    TUNLOCK_RESOLVER_DIR=$STUB/resolver TUNLOCK_TEST_IFCONFIG=$STUB/ifconfig.txt TUNLOCK_TEST_BETWEEN=${2:-} \
+    TUNLOCK_RESOLVER_DIR=$STUB/resolver TUNLOCK_TEST_IFCONFIG=$STUB/ifconfig.txt TUNLOCK_TEST_BETWEEN=${2:-} TUNLOCK_TUN_LOG=$STUB/tun.log \
     $T _guard-ticks "$1" > "$STUB/guard.log" 2>&1
   local rc=$?
   # A guard that ends without a state fails the next check: show why.
@@ -525,6 +525,18 @@ grep -q 'Egress   198.51.100.9 (NOT expected' <<< "$(human)" && ok "reason: an u
 reason_case "exit check without an answer" "blocked exit_no_answer no_answer" "rm -f \"\$STUB/egress\""
 grep -q 'Egress   no answer through the tunnel' <<< "$(human)" && ok "reason: no answer is not called a wrong exit" \
   || ko "reason: no answer is not called a wrong exit" "$(human)"; rm -rf "$STUB"
+# Built-in sing-box behind a SOCKS5 proxy that refuses the login or password
+sbx_auth='sed -i "" "/^SSH_FORWARD=/d" "$STUB/conf"; printf "SSH_FORWARD=\"-D 1080\"\nTUN_ENGINE=sing-box\n" >> "$STUB/conf"; rm -f "$STUB/egress"'
+reason_case "rejection logged before this probe is not this one" "blocked exit_no_answer no_answer" \
+  "$sbx_auth; echo 'old: socks5: incorrect user name or password' > \"\$STUB/tun.log\""; rm -rf "$STUB"
+reason_case "SOCKS5 proxy rejects the credentials" "blocked proxy_auth no_answer" "$sbx_auth; touch \"\$STUB/auth_reject\""
+grep -q 'SOCKS5 proxy rejected the login or password' <<< "$(human)" && ok "reason: status names the rejected credentials" \
+  || ko "reason: status names the rejected credentials" "$(human)"
+grep -q 'incorrect user name' "$STUB/run/state" && ko "reason: the log line stays out of the state" "$(cat "$STUB/run/state")" \
+  || ok "reason: the log line stays out of the state"; rm -rf "$STUB"
+guard_setup; eval "$sbx_auth"; touch "$STUB/auth_reject"
+printf '#!/bin/bash\n[[ $1 == 0 ]] && { rm -f "$STUB/auth_reject"; echo 203.0.113.10 > "$STUB/egress"; sleep 3; }\nexit 0\n' > "$hook"; gt 2 "$hook"
+expect_eq "reason: fixed credentials reach a verified exit" "$(grep -c 'rejected the login' "$STUB/guard.log") $(verdict) $(reason)" "1 protected ok"; rm -rf "$STUB"
 reason_case "rejected pf load" "unprotected pf_error pending" ": > \"\$STUB/pf_fail\""; rm -rf "$STUB"
 reason_case "pf conflict" "unprotected pf_conflict ok" "printf 'pass out quick all\nanchor \"com.apple/*\" all\n' > \"\$STUB/root_rules\""; rm -rf "$STUB"
 reason_case "direct mode" "direct off pending" "echo direct > \"\$STUB/db/mode\""
