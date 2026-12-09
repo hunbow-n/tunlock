@@ -401,6 +401,15 @@ the exit is lost, its traffic is blocked, not sent directly. Switching
 Tunlock off does not stop it: from then on it goes out directly, like
 everything else.
 
+In **Settings → General → Terminal**, select `codex`, `claude`, or both,
+review the startup file, and confirm **Set up terminal launch checks**. Open a
+new interactive zsh to use the commands through `tunlock run` with the current
+configuration. If you set `ZDOTDIR` in zsh, choose that startup folder in the
+app. The terminal reports any command it skips because an alias or function
+already exists.
+Clear both selections and confirm to remove the Tunlock block. For scripts
+and other shells, call `tunlock run -- command` explicitly.
+
 For one launch, use `tunlock run --locale en_US.UTF-8 --timezone Europe/Amsterdam -- codex`.
 `--locale` accepts a name from `locale -a` and sets both `LANG` and `LC_ALL`.
 `--timezone` accepts an installed IANA time zone and sets `TZ`. Without flags,

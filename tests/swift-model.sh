@@ -1,5 +1,5 @@
 #!/bin/bash
-# Builds and runs tests/config_model.swift against the app's model sources.
+# Builds and runs the app's model tests without the UI.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 TMP=$(mktemp -d)
@@ -14,5 +14,6 @@ if [[ $(xcode-select -p) == /Library/Developer/CommandLineTools && -s $CLT_MAP ]
 fi
 S=app/Sources/Tunlock
 swiftc -swift-version 5 -parse-as-library ${FLAGS[@]+"${FLAGS[@]}"} -framework SystemConfiguration \
-  "$S/Backend.swift" "$S/L10n.swift" "$S/Net.swift" tests/config_model.swift -o "$TMP/model" 2>&1 | grep -E 'error' || true
+  "$S/Backend.swift" "$S/L10n.swift" "$S/Net.swift" "$S/TerminalIntegration.swift" \
+  tests/config_model.swift tests/terminal_integration.swift -o "$TMP/model"
 "$TMP/model"

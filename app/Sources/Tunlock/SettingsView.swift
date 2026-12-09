@@ -90,7 +90,7 @@ struct SettingsView: View {
                 ActivityView()
                     .tabItem { Text(L("Activity", "Журнал")) }.tag(Tab.activity)
 
-                Form { behaviourSection; dangerSection }
+                Form { behaviourSection; TerminalIntegrationSection(); dangerSection }
                     .formStyle(.grouped)
                     .tabItem { Text(L("General", "Общие")) }.tag(Tab.general)
             }
