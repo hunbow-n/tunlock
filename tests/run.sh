@@ -119,8 +119,12 @@ gt() { # ticks [between-hook]
     TUNLOCK_RESOLVER_DIR=$STUB/resolver TUNLOCK_TEST_IFCONFIG=$STUB/ifconfig.txt TUNLOCK_TEST_BETWEEN=${2:-} TUNLOCK_TUN_LOG=$STUB/tun.log \
     $T _guard-ticks "$1" > "$STUB/guard.log" 2>&1
   local rc=$?
-  # A guard that ends without a state fails the next check: show why.
-  [[ -s $STUB/run/state ]] || { echo "     guard wrote no state (exit $rc); its log:"; sed 's/^/     | /' "$STUB/guard.log"; }
+  # A guard that ends early fails a later check, possibly with an older
+  # tick's state still in place (#53): show why.
+  if [[ ! -s $STUB/run/state || $rc != 0 ]]; then
+    echo "     guard ended with exit $rc$([[ -s $STUB/run/state ]] || echo ", no state"); its log:"
+    sed 's/^/     | /' "$STUB/guard.log"
+  fi
   return "$rc"
 }
 st() { awk -F= -v k="$1" '$1 == k { sub(/^[^=]*=/, ""); print }' "$STUB/run/state"; }
