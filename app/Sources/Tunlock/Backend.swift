@@ -51,6 +51,10 @@ enum LaunchRegionMode: String, CaseIterable, Identifiable {
 }
 
 struct LaunchRegionSetting {
+    enum Preview: Equatable {
+        case explicit(String), inherited, pending
+    }
+
     var modeOverride = ""
     var fixed = ""
     var countryChoices = ""
@@ -65,6 +69,24 @@ struct LaunchRegionSetting {
         let prefix = country + "="
         return countryChoices.split(whereSeparator: \.isWhitespace)
             .first(where: { $0.hasPrefix(prefix) }).map { String($0.dropFirst(prefix.count)) } ?? ""
+    }
+
+    func previewValue(mode: LaunchRegionMode, installed: [String]?, country: String?,
+                      candidates: [String], useSingleCandidate: Bool) -> Preview {
+        switch mode {
+        case .system:
+            return .inherited
+        case .manual:
+            guard !fixed.isEmpty else { return .inherited }
+            guard let installed else { return .pending }
+            return installed.contains(fixed) ? .explicit(fixed) : .inherited
+        case .country:
+            guard let country else { return .pending }
+            let saved = choice(for: country)
+            if candidates.contains(saved) { return .explicit(saved) }
+            if useSingleCandidate, candidates.count == 1 { return .explicit(candidates[0]) }
+            return .inherited
+        }
     }
 
     mutating func setChoice(_ value: String, for country: String) {

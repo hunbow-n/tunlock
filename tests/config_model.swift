@@ -62,6 +62,27 @@ enum ConfigModelTests {
               savedRegion.launchTimeZone.mode(legacyByCountry: savedRegion.runByCountry) == .system &&
               savedRegion.launchLocale.fixed == "en_US.UTF-8" &&
               savedRegion.launchLocale.countryChoices == "NL=nl_NL.UTF-8 CA=fr_CA.UTF-8")
+        let regionalLocale = savedRegion.launchLocale
+        let regionalZone = savedRegion.launchTimeZone
+        check("launch preview resolves mixed manual and saved country choices",
+              regionalLocale.previewValue(mode: .manual, installed: ["en_US.UTF-8"], country: nil,
+                                          candidates: [], useSingleCandidate: false) == .explicit("en_US.UTF-8") &&
+              regionalLocale.previewValue(mode: .country, installed: nil, country: "CA",
+                                          candidates: ["en_CA.UTF-8", "fr_CA.UTF-8"], useSingleCandidate: false) == .explicit("fr_CA.UTF-8"))
+        check("launch preview waits for the country and only auto-selects single time zones",
+              regionalZone.previewValue(mode: .country, installed: nil, country: nil,
+                                        candidates: [], useSingleCandidate: true) == .pending &&
+              regionalZone.previewValue(mode: .country, installed: nil, country: "NL",
+                                        candidates: ["Europe/Amsterdam"], useSingleCandidate: true) == .explicit("Europe/Amsterdam") &&
+              regionalLocale.previewValue(mode: .country, installed: nil, country: "JP",
+                                          candidates: ["ja_JP.UTF-8"], useSingleCandidate: false) == .inherited)
+        check("launch preview falls back for missing fixed values, unknown countries and system mode",
+              regionalLocale.previewValue(mode: .manual, installed: [], country: nil,
+                                          candidates: [], useSingleCandidate: false) == .inherited &&
+              regionalZone.previewValue(mode: .country, installed: nil, country: "",
+                                        candidates: [], useSingleCandidate: true) == .inherited &&
+              regionalLocale.previewValue(mode: .system, installed: ["en_US.UTF-8"], country: "CA",
+                                          candidates: [], useSingleCandidate: false) == .inherited)
 
         var p = TunConfig()
         p.upstream = "proxy"; p.proxyHost = "198.51.100.20"; p.proxyPort = "8080"; p.tunAddr = "10.20.0.1"

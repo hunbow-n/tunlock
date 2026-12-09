@@ -426,6 +426,10 @@ value to save it for that country, then click **Save and apply**. Until you
 choose, the command inherits that part of its environment, except when the
 country has a single time zone. The next protected launch checks its own exit
 and uses the choices for that country. macOS region settings stay the same.
+**Launch preview** shows the effective locale, macOS language, local time, and
+IANA time zone for the current selection before saving. The preview shows
+inherited values from the app's environment. A terminal may inherit different
+values, which `tunlock run` displays when it starts the command.
 
 Set `RUN_LOCALE` and `RUN_TIMEZONE` in `tunlock.conf` for fixed values. Set
 `RUN_LOCALE_MODE` and `RUN_TIMEZONE_MODE` to `system`, `country`, or `manual`

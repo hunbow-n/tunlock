@@ -44,6 +44,7 @@ struct LaunchRegionSection: View {
 
     var body: some View {
         Section {
+            regionSummary
             if usesCountry {
                 LabeledContent(L("Active exit", "Активный выход")) { exitStatus }
             }
@@ -66,6 +67,88 @@ struct LaunchRegionSection: View {
         guard case .verified(let preview) = check, let ip = preview["ip"],
               exitID == ip + "/" + (preview["country"] ?? "") else { return nil }
         return preview
+    }
+
+    private var regionSummary: some View {
+        let environment = ProcessInfo.processInfo.environment
+        let inheritedLocale = [environment["LC_ALL"], environment["LANG"]].compactMap { $0 }
+            .first { !$0.isEmpty } ?? Locale.autoupdatingCurrent.identifier
+        let inheritedZone = environment["TZ"].flatMap { $0.isEmpty ? nil : $0 }
+            ?? TimeZone.autoupdatingCurrent.identifier
+        let locale = summaryValue(.locale, inherited: inheritedLocale)
+        let zone = summaryValue(.timeZone, inherited: inheritedZone)
+        let systemLanguage = Locale.preferredLanguages.first
+
+        return GroupBox {
+            VStack(alignment: .leading, spacing: 9) {
+                LabeledContent(L("Local time", "Местное время")) {
+                    if let zoneID = zone.identifier, let timeZone = TimeZone(identifier: zoneID) {
+                        TimelineView(.everyMinute) { context in
+                            Text(context.date.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened,
+                                                                         locale: formattingLocale(locale.identifier),
+                                                                         timeZone: timeZone)))
+                                .font(.title3.weight(.semibold)).monospacedDigit()
+                        }
+                    } else {
+                        Text(zone.identifier == nil ? "—" : L("Time unavailable", "Время недоступно"))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                summaryRow(.timeZone, value: zone)
+                Divider()
+                summaryRow(.locale, value: locale)
+                LabeledContent(L("macOS language", "Язык macOS"), value: systemLanguage.map(localeName)
+                               ?? L("Unavailable", "Недоступен"))
+            }
+            .padding(.vertical, 4)
+        } label: {
+            Text(L("Launch preview", "Итог запуска"))
+        }
+    }
+
+    private func formattingLocale(_ identifier: String?) -> Locale {
+        guard let identifier, let name = identifier.split(separator: ".", maxSplits: 1).first else { return .autoupdatingCurrent }
+        if identifier == "C" || identifier == "POSIX" { return Locale(identifier: "en_US_POSIX") }
+        return Locale(identifier: String(name))
+    }
+
+    private func localeName(_ identifier: String) -> String {
+        Locale.autoupdatingCurrent.localizedString(forIdentifier: formattingLocale(identifier).identifier) ?? identifier
+    }
+
+    private func summaryRow(_ field: Field, value: (identifier: String?, source: String)) -> some View {
+        LabeledContent(field.title) {
+            VStack(alignment: .trailing, spacing: 2) {
+                if let identifier = value.identifier {
+                    let name = field == .locale ? localeName(identifier)
+                        : TimeZone(identifier: identifier)?.localizedName(for: .generic, locale: .autoupdatingCurrent)
+                    Text(name ?? identifier)
+                    Text(name == nil || name == identifier ? value.source : "\(identifier) · \(value.source)")
+                        .font(.caption).foregroundStyle(.secondary)
+                } else {
+                    Text(value.source).foregroundStyle(.secondary)
+                }
+            }
+            .multilineTextAlignment(.trailing)
+        }
+    }
+
+    private func summaryValue(_ field: Field, inherited: String) -> (identifier: String?, source: String) {
+        let setting = config[keyPath: field.setting]
+        let mode = setting.mode(legacyByCountry: config.runByCountry)
+        let installed = mode == .manual ? installedValues(field, fixed: setting.fixed) : nil
+        let country = preview?["country"]
+        let value = setting.previewValue(mode: mode, installed: installed, country: country,
+                                         candidates: countryCandidates(field), useSingleCandidate: field == .timeZone)
+        switch value {
+        case .explicit(let identifier):
+            return (identifier, mode == .country ? L("Exit country", "По стране выхода") : LaunchRegionMode.manual.title)
+        case .inherited:
+            return (inherited, L("Inherited", "Из окружения"))
+        case .pending:
+            return (nil, mode == .country ? L("Awaiting verified exit", "Ожидается подтверждение выхода")
+                    : L("Checking installed values", "Проверяются установленные значения"))
+        }
     }
 
     @ViewBuilder
@@ -110,10 +193,10 @@ struct LaunchRegionSection: View {
         }
         switch mode.wrappedValue {
         case .system:
-            note(L("Inherited from the launch environment.", "Наследуется из окружения запуска."))
+            EmptyView()
         case .manual:
             let fixed = setting.wrappedValue.fixed
-            let options = field == .locale ? locales ?? [] : Self.manualTimeZones(including: fixed)
+            let options = installedValues(field, fixed: fixed) ?? []
             if options.isEmpty {
                 note(L("Installed values are unavailable.", "Установленные значения недоступны."))
             } else {
@@ -130,14 +213,14 @@ struct LaunchRegionSection: View {
 
     @ViewBuilder
     private func countryRow(_ field: Field, setting: Binding<LaunchRegionSetting>) -> some View {
-        if let preview, let country = preview["country"], !country.isEmpty,
-           let options = preview[field.candidatesKey] {
-            let candidates = Array(Set(options.split(separator: " ").map(String.init))).sorted()
+        if let country = preview?["country"], !country.isEmpty {
+            let candidates = countryCandidates(field)
             if candidates.isEmpty {
                 note(L("No matching installed values. Inherits the launch environment.",
                        "Нет подходящих установленных значений. Наследуется окружение запуска."))
             } else if field == .timeZone, candidates.count == 1 {
-                LabeledContent(L("Only time zone for this country", "Единственный пояс для этой страны"), value: candidates[0])
+                note(L("The country's only time zone is selected automatically.",
+                       "Единственный пояс для этой страны подставляется автоматически."))
             } else {
                 let selection = Binding(
                     get: {
@@ -162,6 +245,15 @@ struct LaunchRegionSection: View {
             note(L("This value is resolved when Tunlock verifies the exit for launch.",
                    "Значение определится, когда Tunlock подтвердит выход для запуска."))
         }
+    }
+
+    private func installedValues(_ field: Field, fixed: String) -> [String]? {
+        field == .locale ? locales : Self.manualTimeZones(including: fixed)
+    }
+
+    private func countryCandidates(_ field: Field) -> [String] {
+        let options = preview?[field.candidatesKey] ?? ""
+        return Set(options.split(separator: " ").map(String.init)).sorted()
     }
 
     private func note(_ text: String) -> some View {
