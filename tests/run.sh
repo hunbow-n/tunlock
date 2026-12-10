@@ -1256,6 +1256,18 @@ expect_eq "off: new Google clients keep protection on after the app's confirmati
 expect_eq "off: the app can confirm all three Google clients" \
   "$(ack_off $'agy\nantigravity-app\ngemini' "$google_ps" '')" "0 direct used"
 
+gemini_bundle="${gemini_fixture%/dist}/bundle"
+mkdir -p "$gemini_bundle"
+touch "$gemini_bundle/gemini.js"
+ln -sf ../node_modules/@google/gemini-cli/bundle/gemini.js "$google_ps/npm install/bin/gemini"
+printf '%s\n' /usr/bin/node > "$google_ps/comms"
+printf 'node %s\n' "$google_ps/npm install/bin/gemini" > "$google_ps/args"
+expect_eq "ai-clients follows the npm Gemini command to the published bundle" \
+  "$(TUNLOCK_TEST_PATH=$google_ps $T ai-clients)" "gemini"
+printf 'node %s\n' "$gemini_bundle/gemini.js" > "$google_ps/args"
+expect_eq "ai-clients recognizes Gemini launched directly through the npm bundle" \
+  "$(TUNLOCK_TEST_PATH=$google_ps $T ai-clients)" "gemini"
+
 printf '%s\n' agy /opt/bin/gemini /opt/bin/agy-helper > "$google_ps/comms"
 : > "$google_ps/args"
 expect_eq "ai-clients recognizes the CLI executable names and skips similarly named tools" \
