@@ -60,7 +60,7 @@ fi
 has6=0; curl -6 -sS -o /dev/null --connect-timeout 3 --max-time 5 'https://[2606:4700:4700::1111]/' 2>/dev/null && has6=1
 hasudp=0; udp_dns 8.8.8.8 && hasudp=1
 echo "baseline: IPv4 ok, IPv6=$has6, UDP DNS=$hasudp"
-pfctl -sr 2>/dev/null | grep -qF 'anchor "com.apple/*"' || pfctl -f /etc/pf.conf 2>/dev/null
+pfctl -sr 2>/dev/null | grep -F 'anchor "com.apple/*"' >/dev/null || pfctl -f /etc/pf.conf 2>/dev/null
 
 python3 -m http.server 18080 --bind 127.0.0.1 >/dev/null 2>&1 & WEB=$!
 sleep 1
@@ -68,7 +68,7 @@ sleep 1
 echo "== tunlock block phase loaded into the real pf"
 TUNLOCK_CONF=$CONF $T render-rules block "" | pfctl -a "$ANCHOR" -f - 2>&1 | grep -v ALTQ
 TOKEN=$(pfctl -E 2>&1 | awk '/Token/ { print $NF }')
-pfctl -a "$ANCHOR" -sr | grep -q 'label "tunlock-' && ok "pf holds the labelled rule set" || ko "pf holds the labelled rule set"
+pfctl -a "$ANCHOR" -sr | grep 'label "tunlock-' >/dev/null && ok "pf holds the labelled rule set" || ko "pf holds the labelled rule set"
 https "$BLOCKED" && ko "direct IPv4 to $BLOCKED is blocked" || ok "direct IPv4 to $BLOCKED is blocked"
 https "$ALLOWED" && ok "the allowed entry $ALLOWED:443 still works" || ko "the allowed entry $ALLOWED:443 still works"
 if (( hasudp )); then udp_dns 8.8.8.8 && ko "UDP DNS to 8.8.8.8 is blocked" || ok "UDP DNS to 8.8.8.8 is blocked"
@@ -92,7 +92,7 @@ https "$BLOCKED" && ko "blocked again once the rogue rule is gone" || ok "blocke
 
 echo "== removing tunlock's rules restores the network"
 pfctl -a "$ANCHOR" -F rules >/dev/null 2>&1
-pfctl -a "$ANCHOR" -sr | grep -q tunlock && ko "anchor is empty" || ok "anchor is empty"
+pfctl -a "$ANCHOR" -sr | grep tunlock >/dev/null && ko "anchor is empty" || ok "anchor is empty"
 https "$BLOCKED" && ok "direct IPv4 works again" || ko "direct IPv4 works again"
 
 echo "== the real guard on the real pf"
@@ -115,7 +115,7 @@ https "$BLOCKED" && ko "guard block: direct IPv4 blocked" || ok "guard block: di
 https "$ALLOWED" && ok "guard block: the proxy is still reachable" || ko "guard block: the proxy is still reachable"
 pfctl -a "$ANCHOR" -F rules >/dev/null 2>&1
 sleep 5
-pfctl -a "$ANCHOR" -sr | grep -q 'label "tunlock-' && ok "guard restores rules flushed behind its back" \
+pfctl -a "$ANCHOR" -sr | grep 'label "tunlock-' >/dev/null && ok "guard restores rules flushed behind its back" \
   || ko "guard restores rules flushed behind its back"
 
 python3 tests/utun.py 60 > "$GD/utun" & UTUN=$!
