@@ -32,6 +32,14 @@ func testTerminalIntegration() throws {
         return (process.terminationStatus, text)
     }
 
+    let missing = try integration()
+    check("terminal: reviewing a missing startup file leaves it absent",
+          missing.clients.isEmpty && !files.fileExists(atPath: rc.path))
+    try missing.save([.agy, .gemini])
+    let created = try integration()
+    check("terminal: confirming creates the startup file with the selected clients",
+          created.clients == [.agy, .gemini] && !created.needsUpdate)
+
     try original.write(to: rc)
     try files.setAttributes([.posixPermissions: 0o600], ofItemAtPath: rc.path)
     try integration().save([.codex, .claude])
