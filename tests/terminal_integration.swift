@@ -32,6 +32,14 @@ func testTerminalIntegration() throws {
         return (process.terminationStatus, text)
     }
 
+    let missing = try integration()
+    check("terminal: reviewing a missing startup file leaves it absent",
+          missing.clients.isEmpty && !files.fileExists(atPath: rc.path))
+    try missing.save([.agy, .gemini])
+    let created = try integration()
+    check("terminal: confirming creates the startup file with the selected clients",
+          created.clients == [.agy, .gemini] && !created.needsUpdate)
+
     try original.write(to: rc)
     try files.setAttributes([.posixPermissions: 0o600], ofItemAtPath: rc.path)
     try integration().save([.codex, .claude])
@@ -87,6 +95,19 @@ func testTerminalIntegration() throws {
         """)
     try original.write(to: rc)
     try integration().save([.codex, .claude])
+    let previous = try integration()
+    check("terminal: existing Codex and Claude block is still recognized",
+          previous.clients == [.codex, .claude] && !previous.needsUpdate)
+    try previous.save([.codex, .claude, .agy, .gemini])
+    let expanded = try integration()
+    check("terminal: adding both Google commands preserves existing selections",
+          expanded.clients == [.codex, .claude, .agy, .gemini])
+    for client in ["agy", "gemini"] {
+        try executable(client, """
+            printf '<%s>|<%s>|<%s>|<%s>\\n' "${0##*/}" "$LANG" "$TZ" "$1"
+            exit 7
+            """)
+    }
     let script = try String(contentsOf: rc, encoding: .utf8)
         .replacingOccurrences(of: Paths.cli, with: runner.path)
     try Data(script.utf8).write(to: rc)
@@ -97,8 +118,17 @@ func testTerminalIntegration() throws {
           wrapped.1 == "<nl_NL.UTF-8>|<Europe/Amsterdam>|<kept>|<a b>|<$x>|<>\nC|UTC\n")
     let blocked = try shell("codex", protected: false)
     check("terminal: a refusal prevents client launch", blocked == (125, "tunlock run: not started: off\n"))
-    let loaded = try shell("builtin whence -w -- codex claude")
-    check("terminal: both functions load in a new shell", loaded == (0, "codex: function\nclaude: function\n"))
+    let loaded = try shell("builtin whence -w -- codex claude agy gemini")
+    check("terminal: all selected functions load in a new shell",
+          loaded == (0, "codex: function\nclaude: function\nagy: function\ngemini: function\n"))
+    for client in ["agy", "gemini"] {
+        let started = try shell("\(client) 'a b'")
+        let refused = try shell(client, protected: false)
+        check("terminal: \(client) starts through Tunlock with its argument and exit status",
+              started == (7, "<\(client)>|<nl_NL.UTF-8>|<Europe/Amsterdam>|<a b>\n"))
+        check("terminal: \(client) is not started when protection is off",
+              refused == (125, "tunlock run: not started: off\n"))
+    }
 
     let definitions = "alias codex='print -r -- user-alias'\nfunction claude { :; }\n"
     try Data((definitions + script).utf8).write(to: rc)

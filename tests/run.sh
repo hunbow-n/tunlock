@@ -829,11 +829,11 @@ expect_eq "direct without a guard succeeds once the rules are really gone" \
   "$(TUNLOCK_TEST_NO_GUARD=1 cli direct) $([[ -e $STUB/run/token ]] && echo token || echo none) $(cat "$STUB/release.log")" "0 none released"
 rm -rf "$STUB"
 # The app's confirmation is checked again as root, just before the rules go.
-ack_off() { # ack contents, path dir: exit code, mode written, ack left or used
+ack_off() { # ack contents, path dir, optional AI names: exit code, mode written, ack state
   STUB=$(mktemp -d); mkdir -p "$STUB/db" "$STUB/run"; printf '%s\n' "$1" > "$STUB/ack"
   export STUB
   local rc
-  rc=$(TUNLOCK_AI_APPS="nope bash" TUNLOCK_OFF_ACK=$STUB/ack TUNLOCK_TEST_NO_GUARD=1 TUNLOCK_TEST_PATH=${2:-$STUBS} TUNLOCK_CONF=$F/good.conf \
+  rc=$(TUNLOCK_AI_APPS="${3-nope bash}" TUNLOCK_OFF_ACK=$STUB/ack TUNLOCK_TEST_NO_GUARD=1 TUNLOCK_TEST_PATH=${2:-$STUBS} TUNLOCK_CONF=$F/good.conf \
     TUNLOCK_STATE_DIR=$STUB/db TUNLOCK_RUN_DIR=$STUB/run $T off >/dev/null 2>&1; echo $?)
   echo "$rc $(cat "$STUB/db/mode" 2>/dev/null || echo unchanged) $([[ -e $STUB/ack ]] && echo left || echo used)"
   rm -rf "$STUB"
@@ -1221,6 +1221,66 @@ psfail=$(mktemp -d); printf '#!/bin/bash\nexit 1\n' > "$psfail/ps"; chmod +x "$p
 expect_eq "ai-clients fails when the process list cannot be read" \
   "$(TUNLOCK_TEST_PATH=$psfail $T ai-clients 2>&1; echo "rc=$?")" "tunlock: cannot list processes"$'\n'"rc=1"
 rm -rf "$psfail"
+
+google_ps=$(mktemp -d); cp "$STUBS"/* "$google_ps/"
+cat > "$google_ps/ps" <<'STUB'
+#!/bin/bash
+case ${*: -1} in
+  comm=) cat "${0%/*}/comms" ;;
+  args=) cat "${0%/*}/args" ;;
+esac
+STUB
+chmod +x "$google_ps/ps"
+google_bundle() {
+  local bundle=$google_ps/$1.app
+  mkdir -p "$bundle/Contents"
+  plutil -create xml1 "$bundle/Contents/Info.plist"
+  plutil -insert CFBundleIdentifier -string "$2" "$bundle/Contents/Info.plist"
+  plutil -insert CFBundleShortVersionString -string "$3" "$bundle/Contents/Info.plist"
+}
+google_bundle 'Renamed Antigravity' com.google.antigravity 2.36.0
+google_bundle 'Antigravity IDE' com.google.antigravity-ide 2.10.0
+google_bundle 'Legacy Antigravity' com.google.antigravity 1.22.0
+gemini_fixture="$google_ps/npm install/node_modules/@google/gemini-cli/dist"
+mkdir -p "$gemini_fixture" "$google_ps/npm install/bin"
+touch "$gemini_fixture/index.js"
+ln -s ../node_modules/@google/gemini-cli/dist/index.js "$google_ps/npm install/bin/gemini"
+printf '%s\n' \
+  /opt/homebrew/Caskroom/antigravity-cli/1.5/antigravity \
+  '/usr/bin/node' "$google_ps/Renamed Antigravity.app/Contents/MacOS/Electron" > "$google_ps/comms"
+printf 'node --max-old-space-size=4096 %s --prompt /tmp/gemini\n' "$google_ps/npm install/bin/gemini" > "$google_ps/args"
+expect_eq "ai-clients recognizes brewed agy, npm Gemini and the renamed Antigravity app" \
+  "$(TUNLOCK_TEST_PATH=$google_ps $T ai-clients)" $'agy\nantigravity-app\ngemini'
+expect_eq "off: new Google clients keep protection on after the app's confirmation" \
+  "$(ack_off '' "$google_ps" '')" "1 unchanged used"
+expect_eq "off: the app can confirm all three Google clients" \
+  "$(ack_off $'agy\nantigravity-app\ngemini' "$google_ps" '')" "0 direct used"
+
+gemini_bundle="${gemini_fixture%/dist}/bundle"
+mkdir -p "$gemini_bundle"
+touch "$gemini_bundle/gemini.js"
+ln -sf ../node_modules/@google/gemini-cli/bundle/gemini.js "$google_ps/npm install/bin/gemini"
+printf '%s\n' /usr/bin/node > "$google_ps/comms"
+printf 'node %s\n' "$google_ps/npm install/bin/gemini" > "$google_ps/args"
+expect_eq "ai-clients follows the npm Gemini command to the published bundle" \
+  "$(TUNLOCK_TEST_PATH=$google_ps $T ai-clients)" "gemini"
+printf 'node %s\n' "$gemini_bundle/gemini.js" > "$google_ps/args"
+expect_eq "ai-clients recognizes Gemini launched directly through the npm bundle" \
+  "$(TUNLOCK_TEST_PATH=$google_ps $T ai-clients)" "gemini"
+
+printf '%s\n' agy /opt/bin/gemini /opt/bin/agy-helper > "$google_ps/comms"
+: > "$google_ps/args"
+expect_eq "ai-clients recognizes the CLI executable names and skips similarly named tools" \
+  "$(TUNLOCK_TEST_PATH=$google_ps $T ai-clients)" $'agy\ngemini'
+
+printf '%s\n' /usr/bin/node /tmp/Antigravity /tmp/antigravity-app \
+  "$google_ps/Antigravity IDE.app/Contents/MacOS/Electron" \
+  "$google_ps/Legacy Antigravity.app/Contents/MacOS/Electron" > "$google_ps/comms"
+printf 'node /tmp/server.js --prompt %s\n' "$gemini_fixture/index.js" > "$google_ps/args"
+expect_eq "ai-clients ignores Antigravity IDE, legacy or unrelated processes and Node arguments" \
+  "$(TUNLOCK_TEST_PATH=$google_ps $T ai-clients)" ""
+rm -rf "$google_ps"
+
 expect_eq "off without a terminal does not ask (the app asks itself)" \
   "$(S=$(mktemp -d); TUNLOCK_AI_APPS=bash TUNLOCK_TEST_NO_GUARD=1 TUNLOCK_TEST_PATH=$STUBS TUNLOCK_STATE_DIR=$S/db TUNLOCK_RUN_DIR=$S/run STUB=$S $T off 2>&1 | grep -c 'Turn off anyway'; rm -rf "$S")" "0"
 

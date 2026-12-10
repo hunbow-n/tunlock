@@ -2,7 +2,7 @@ import Foundation
 
 struct TerminalIntegration {
     enum Client: String, CaseIterable {
-        case codex, claude
+        case codex, claude, agy, gemini
     }
 
     enum EditError: LocalizedError {
@@ -50,9 +50,8 @@ struct TerminalIntegration {
             let attributes = try FileManager.default.attributesOfItem(atPath: target.path)
             guard attributes[.type] as? FileAttributeType == .typeRegular else { throw EditError.invalidFile }
             data = try Data(contentsOf: target)
-        } catch CocoaError.fileNoSuchFile {
-            data = Data()
-        } catch CocoaError.fileReadNoSuchFile {
+        } catch let error as NSError where error.domain == NSCocoaErrorDomain &&
+            (error.code == CocoaError.fileNoSuchFile.rawValue || error.code == CocoaError.fileReadNoSuchFile.rawValue) {
             data = Data()
         }
         source = String(decoding: data, as: UTF8.self)
