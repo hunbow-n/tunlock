@@ -544,7 +544,7 @@ expect_eq "reason: fixed credentials reach a verified exit" "$(grep -c 'rejected
 reason_case "rejected pf load" "unprotected pf_error pending" ": > \"\$STUB/pf_fail\""; rm -rf "$STUB"
 reason_case "pf conflict" "unprotected pf_conflict ok" "printf 'pass out quick all\nanchor \"com.apple/*\" all\n' > \"\$STUB/root_rules\""; rm -rf "$STUB"
 reason_case "direct mode" "direct off pending" "echo direct > \"\$STUB/db/mode\""
-human | grep -q '^Reason' && ko "reason: direct mode has no Reason line" "$(human)" || ok "reason: direct mode has no Reason line"; rm -rf "$STUB"
+human | grep '^Reason' >/dev/null && ko "reason: direct mode has no Reason line" "$(human)" || ok "reason: direct mode has no Reason line"; rm -rf "$STUB"
 guard_setup; printf '#!/bin/bash\n[[ $1 == 0 ]] && touch "$STUB/run/sleep-request"\nexit 0\n' > "$hook"; chmod +x "$hook"; gt 3 "$hook"
 expect_eq "reason: going to sleep" "$(verdict) $(reason)" "blocked sleep"; rm -rf "$STUB"
 # Proxy: the TCP port check and the exit check are separate results
