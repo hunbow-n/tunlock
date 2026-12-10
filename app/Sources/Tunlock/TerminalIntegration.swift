@@ -2,7 +2,7 @@ import Foundation
 
 struct TerminalIntegration {
     enum Client: String, CaseIterable {
-        case codex, claude
+        case codex, claude, agy, gemini
     }
 
     enum EditError: LocalizedError {

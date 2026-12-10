@@ -5,6 +5,9 @@ import SwiftUI
 @main
 enum Entry {
     static func main() {
+        if CommandLine.arguments.dropFirst().first == ProtectedDesktopClient.checkArgument {
+            ProtectedDesktopClient.check(CommandLine.arguments.dropFirst(2))
+        }
         if CommandLine.arguments.contains("--mcp") { MCPServer.run() }
         TunlockApp.main()
     }

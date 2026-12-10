@@ -22,7 +22,7 @@ RESOLVER_MARK='# managed by tunlock'
 # Hosts behind Cloudflare whose own /cdn-cgi/trace tells which IP reached them.
 AI_HOSTS=${TUNLOCK_AI_HOSTS:-"claude.ai api.anthropic.com chatgpt.com"}
 # AI clients that keep a session open and would reconnect directly once off.
-AI_APPS=${TUNLOCK_AI_APPS:-"claude Claude codex ChatGPT Cursor"}
+AI_APPS=${TUNLOCK_AI_APPS:-"claude Claude codex ChatGPT Cursor agy gemini antigravity-app"}
 GUARD_LABEL=tunlock.guard
 SSH_LABEL=tunlock.ssh
 TUN_LABEL=tunlock.tun  # the built-in sing-box TUN (TUN_ENGINE=sing-box)
@@ -1641,13 +1641,45 @@ cmd_protect() {
 # keeps its session: after off its next request leaves with the direct IP.
 # Exit 1 when the process list cannot be read: "none found" must mean none.
 ai_clients() {
-  local comms args
+  local comms args path plist version line entry
+  local node_args='^([^[:space:]]*/)?node[[:space:]]+(--max[-_]old[-_]space[-_]size=[0-9]+[[:space:]]+)?(/.*)$'
   comms=$(ps -axo comm= 2>/dev/null) && [[ -n $comms ]] || { echo "tunlock: cannot list processes" >&2; return 1; }
-  args=$(ps -axo args= 2>/dev/null) || { echo "tunlock: cannot list processes" >&2; return 1; }
+  args=$(ps -axww -o args= 2>/dev/null) || { echo "tunlock: cannot list processes" >&2; return 1; }
   {
-    awk '{ sub(/.*\//, ""); print }' <<< "$comms"
+    awk '{ sub(/.*\//, ""); if ($0 != "antigravity-app") print }' <<< "$comms"
     # Claude Code installed with npm runs as node.
     [[ $args != */claude-code/cli* ]] || echo claude
+    while IFS= read -r path; do
+      case $path in
+        */Caskroom/antigravity-cli/*/antigravity) echo agy ;;
+        *.app/Contents/MacOS/Antigravity|*.app/Contents/MacOS/Electron)
+          plist=${path%/MacOS/*}/Info.plist
+          [[ -f $plist ]] || continue
+          [[ $(plutil -extract CFBundleIdentifier raw -o - "$plist" 2>/dev/null) == com.google.antigravity ]] || continue
+          version=$(plutil -extract CFBundleShortVersionString raw -o - "$plist" 2>/dev/null) || continue
+          # The original IDE used this bundle ID before Antigravity App 2.0.
+          if [[ ${version%%.*} =~ ^([2-9]|[1-9][0-9]+)$ ]]; then echo antigravity-app; fi
+          ;;
+      esac
+    done <<< "$comms"
+    # npm and Homebrew launch the npm entry point through Node, often via a symlink.
+    while IFS= read -r line; do
+      [[ $line =~ $node_args ]] || continue
+      entry=${BASH_REMATCH[3]%%[[:space:]]*}
+      if [[ ! -f $entry ]]; then
+        # ps flattens arguments. Trim from the right for script paths with spaces.
+        entry=${BASH_REMATCH[3]}
+        while [[ $entry == *[[:space:]]* && ! -f $entry ]]; do entry=${entry%[[:space:]]*}; done
+      fi
+      case $entry in
+        */gemini|*/dist/index.js)
+          if [[ -f $entry && $(readlink -f "$entry" 2>/dev/null) == */node_modules/@google/gemini-cli/dist/index.js ]]; then
+            echo gemini
+            break
+          fi
+          ;;
+      esac
+    done <<< "$args"
   } | awk -v names="$AI_APPS" '
     BEGIN { n = split(names, a, " "); for (i = 1; i <= n; i++) want[a[i]] = 1 }
     ($0 in want) && !seen[$0]++' | sort
@@ -1661,7 +1693,7 @@ confirm_off() {
   [[ ${1:-} != --force && -t 0 ]] || return 0
   if clients=$(ai_clients); then
     [[ -n $clients ]] || return 0
-    echo "Still running: $(paste -sd, - <<< "$clients" | sed 's/,/, /g')."
+    echo "Still running: $(paste -sd, - <<< "${clients//antigravity-app/Antigravity App}" | sed 's/,/, /g')."
     if ( load_config >/dev/null; ai_closing ) 2>/dev/null; then
       echo "Claude stays closed while off (AI_NETS): its requests fail instead of leaving directly."
       echo "Any other client's next request leaves with your direct IP. Close them first."
@@ -1669,7 +1701,7 @@ confirm_off() {
       echo "Once off, their next request leaves with your direct IP. Close them first (/exit in Claude Code)."
     fi
   else
-    echo "Could not check for running AI clients (Claude Code, Codex, ChatGPT)."
+    echo "Could not check for running AI clients."
     echo "If any is open, its next request leaves with your direct IP once off."
   fi
   read -r -p "Turn off anyway? [y/N] " answer || answer=

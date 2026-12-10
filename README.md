@@ -157,7 +157,7 @@ cp -R build/Tunlock.app /Applications/ && open /Applications/Tunlock.app
   is verified again. A Mac that wakes on another Wi-Fi sends nothing through a
   tunnel that may have reconnected elsewhere.
 - **Keep the Mac awake while AI clients run** (General, off by default) stops
-  sleep from inactivity while Claude Code, Codex or ChatGPT is open, so a long
+  sleep from inactivity while a recognized AI client is open, so a long
   session is not cut off. The display can still turn off; closing the lid or
   choosing Sleep still puts the Mac to sleep. The menu shows when it is holding.
 
@@ -374,7 +374,7 @@ Everything the app does is also a command:
 
 ```bash
 tunlock on            # firewall first, then SSH and the TUN app
-tunlock off           # nothing blocked, SSH port freed, TUN app stopped; asks first while Claude Code, Codex, ChatGPT run
+tunlock off           # nothing blocked, SSH port freed, TUN app stopped; asks first while recognized AI clients run
 tunlock ai-clients    # AI apps still running that would reconnect directly once off
 tunlock run -- claude # start a command only after a fresh check of the exit (exit 125 if refused)
 tunlock status        # SSH, verified exit IP, pf state, why it is blocked  (--porcelain for scripts)
@@ -407,17 +407,20 @@ the exit is lost, its traffic is blocked, not sent directly. Switching
 Tunlock off does not stop it: from then on it goes out directly, like
 everything else.
 
-In **Settings → General → Terminal**, select `codex`, `claude`, or both,
-review the startup file, and confirm **Set up terminal launch checks**. Open a
-new interactive zsh to use the commands through `tunlock run` with the current
-configuration. If you set `ZDOTDIR` in zsh, choose that startup folder in the
+In **Settings → General → Terminal**, select any of `codex`, `claude`,
+`agy` (Antigravity CLI), and `gemini` (Gemini CLI). Review the startup file
+and confirm **Set up terminal launch checks**. Open a new interactive zsh to
+use the commands through `tunlock run` with the current configuration. If you set `ZDOTDIR` in zsh, choose that startup folder in the
 app. Tunlock wraps simple aliases to an executable, including literal
 environment assignments and arguments. The active profile's selected locale
 and time zone take precedence. The terminal reports forms it cannot wrap,
 such as shell functions and aliases with pipelines or shell substitutions.
 For an older managed block, confirm **Update terminal integration** first.
-Clear both selections and confirm to remove the Tunlock block. For scripts
-and other shells, call `tunlock run -- command` explicitly.
+Clear all selections and confirm to remove the Tunlock block. For scripts
+and other shells, call `tunlock run -- command` explicitly, for example
+`tunlock run -- agy` or `tunlock run -- gemini`. Sign in using the options your
+client and account support. Google directs personal Gemini CLI users to
+[Antigravity CLI](https://developers.googleblog.com/an-important-update-transitioning-gemini-cli-to-antigravity-cli/).
 
 For one launch, use `tunlock run --locale en_US.UTF-8 --timezone Europe/Amsterdam -- codex`.
 `--locale` accepts a name from `locale -a` and sets both `LANG` and `LC_ALL`.
@@ -462,6 +465,15 @@ Tunlock asks before quitting it. Cancel keeps the existing session open.
 Tunlock checks the exit again before opening ChatGPT and asks you to review
 the launch again if the exit or settings changed. The tested ChatGPT build
 uses `TZ` and keeps its interface language when `LANG` or `LC_ALL` changes.
+
+Use **Open Antigravity App through Tunlock…** for the standalone macOS
+Antigravity App (2.0 or newer). This action also reviews the exit and applies
+the selected locale and time zone to the new process. If the app is already
+open, Tunlock asks before restarting it.
+
+When turning protection off, Tunlock warns if it sees Antigravity CLI
+(`agy`), Gemini CLI (`gemini`), or Antigravity App running. It includes
+sessions started outside Tunlock.
 
 Without the app: `sudo ./install.sh` (the first run creates the config), edit
 the config, then run `sudo ./install.sh` again. Add `--sudoers` to switch

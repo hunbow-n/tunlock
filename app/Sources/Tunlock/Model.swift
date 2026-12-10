@@ -92,8 +92,8 @@ enum OffPrompt: Equatable {
             }
             return parts.joined(separator: " ")
         case .checkFailed:
-            return L("Tunlock could not check for running AI apps. If Claude Code, Codex or ChatGPT is open, its next request will leave with your direct IP.",
-                     "Tunlock не смог проверить, запущены ли AI-приложения. Если открыт Claude Code, Codex или ChatGPT, его следующий запрос уйдёт с вашим прямым IP.")
+            return L("Tunlock could not check for running AI apps. If an AI client is open, its next request will leave with your direct IP.",
+                     "Tunlock не смог проверить, запущены ли AI-приложения. Если открыт AI-клиент, его следующий запрос уйдёт с вашим прямым IP.")
         }
     }
 }
@@ -528,6 +528,9 @@ func aiAppName(_ process: String) -> String {
     case "claude": return "Claude Code"
     case "Claude": return "Claude"
     case "codex": return "Codex"
+    case "agy": return "Antigravity CLI"
+    case "gemini": return "Gemini CLI"
+    case "antigravity-app": return "Antigravity App"
     default: return process
     }
 }
