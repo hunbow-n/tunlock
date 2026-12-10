@@ -1059,11 +1059,24 @@ fake_guard protected open 0 "" 0; expect_eq "status exits 1 when not protected" 
 # ---- install: reload waits until launchd has dropped the old job (#37)
 eval "$(sed -n '/^reload_job()/,/^}/p' install.sh)"
 # shellcheck disable=SC2329  # die is called by reload_job, loaded by eval above
-rj() { ( PATH=$STUBS:$PATH; die() { echo "die: $*"; exit 1; }; reload_job system tunlock.guard /x.plist 2>/dev/null; echo "$?" ) }
+rj() { ( PATH=$STUBS:$PATH; die() { echo "die: $*"; exit 1; }; reload_job system tunlock.guard /x.plist "$@" 2>/dev/null; echo "$?" ) }
 STUB=$(mktemp -d); export STUB; echo 3 > "$STUB/launchctl.lag"
 expect_eq "install bootstraps a job only after bootout has finished" \
   "$(rj) $(grep -c '^print system/tunlock.guard' "$STUB/launchctl.log") $(tail -1 "$STUB/launchctl.log")" \
   "0 4 bootstrap system /x.plist"
+rm -rf "$STUB"
+
+# The retiring guard can write a protected snapshot after apply has started.
+STUB=$(mktemp -d); export STUB
+echo 1 > "$STUB/launchctl.lag"
+touch "$STUB/launchctl.fail-bootstrap"
+expect_eq "install reports the guard failed to start after bootout" \
+  "$(rj "$STUB/state")" "die: tunlock.guard did not start; the config is saved, run the installer again"
+if [[ -e $STUB/state ]]; then
+  ko "failed bootstrap leaves no protected snapshot from the retiring guard" "old snapshot still exists"
+else
+  ok "failed bootstrap leaves no protected snapshot from the retiring guard"
+fi
 rm -rf "$STUB"
 
 # ---- install: --confirm-off keeps off behind the password even with --sudoers (#60)

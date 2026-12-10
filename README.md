@@ -129,7 +129,8 @@ cp -R build/Tunlock.app /Applications/ && open /Applications/Tunlock.app
    switch applies at once and asks for the password both ways.
    If applying fails, Tunlock says whether the settings were saved, which
    service did not start and whether protection holds now, with the installer's
-   message below.
+   message below. If the previous guard stops and no replacement reports its
+   state, the status says **Service not running**.
 5. Flip the switch in the menu bar. If AI apps are still running when you
    switch off, confirm or cancel in the Tunlock panel.
 

@@ -22,10 +22,16 @@ sudoers_entry() { # user cli confirm_off
 }
 # Reload a launchd job. bootout returns before launchd has dropped the job, and
 # a bootstrap in that window fails with "Bootstrap failed: 5" (#37): wait it out.
-reload_job() { # domain, label, plist
-  local n=0
+reload_job() { # domain, label, plist, [guard state file]
+  local n=0 state=${4:-}
   launchctl bootout "$1/$2" 2>/dev/null || true
   while launchctl print "$1/$2" >/dev/null 2>&1 && (( n++ < 50 )); do sleep 0.1; done
+  if [[ -n $state ]]; then
+    (( n <= 50 )) || die "$2 did not stop; the config is saved, run the installer again"
+    # The old guard could have updated its snapshot during this install.
+    # Once it has stopped, only a new guard should publish state.
+    rm -f -- "$state"
+  fi
   launchctl bootstrap "$1" "$3" || die "$2 did not start; the config is saved, run the installer again"
 }
 
@@ -138,7 +144,7 @@ fi
 sed "s|@PREFIX@|$PREFIX|g" "$SRC/launchd/tunlock.guard.plist" > /Library/LaunchDaemons/tunlock.guard.plist
 chown root:wheel /Library/LaunchDaemons/tunlock.guard.plist
 chmod 644 /Library/LaunchDaemons/tunlock.guard.plist
-reload_job system tunlock.guard /Library/LaunchDaemons/tunlock.guard.plist
+reload_job system tunlock.guard /Library/LaunchDaemons/tunlock.guard.plist /var/run/tunlock/state
 
 # SSH keeper runs as the user, with the user's keys and known_hosts.
 AGENT=$USER_HOME/Library/LaunchAgents/tunlock.ssh.plist
