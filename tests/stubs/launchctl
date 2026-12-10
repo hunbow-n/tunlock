@@ -6,6 +6,17 @@ lag=$STUB/launchctl.lag
 [[ -e $lag ]] || exit 0
 n=$(cat "$lag")
 case $1 in
-  print) (( n > 0 )) || exit 113; echo $((n - 1)) > "$lag" ;;
-  bootstrap) (( n == 0 )) || { echo "Bootstrap failed: 5: Input/output error" >&2; exit 5; } ;;
+  print)
+    (( n > 0 )) || exit 113
+    if [[ -e $STUB/launchctl.fail-bootstrap ]]; then
+      printf 'updated=%s\nmode=protected\nphase=open\n' "$(date +%s)" > "$STUB/state"
+    fi
+    echo $((n - 1)) > "$lag"
+    ;;
+  bootstrap)
+    if (( n > 0 )) || [[ -e $STUB/launchctl.fail-bootstrap ]]; then
+      echo "Bootstrap failed: 5: Input/output error" >&2
+      exit 5
+    fi
+    ;;
 esac

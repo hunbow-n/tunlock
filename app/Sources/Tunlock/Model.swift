@@ -352,17 +352,31 @@ final class StatusModel: ObservableObject {
     /// Writes the config as root and (re)installs the bundled backend.
     func apply(_ config: TunConfig, passwordless: Bool,
                confirmOff: Bool = FileManager.default.fileExists(atPath: Paths.confirmOff)) async -> String? {
-        if let error = await config.validate() { return error }
+        let hadConfig = TunConfig.loadInstalled() != nil
+        if let error = await config.validate() {
+            return applyFailureReport(output: error, saved: false, hadConfig: hadConfig, protection: "")
+        }
         let tmp = NSTemporaryDirectory() + "tunlock-\(UUID().uuidString).conf"
         do { try config.render().write(toFile: tmp, atomically: true, encoding: .utf8) } catch { return error.localizedDescription }
         defer { try? FileManager.default.removeItem(atPath: tmp) }
         var cmd = "/bin/bash \(shellQuote(Paths.bundled + "/install.sh")) --user \(shellQuote(NSUserName())) --config \(shellQuote(tmp))"
         if passwordless { cmd += " --sudoers" }
         if confirmOff { cmd += " --confirm-off" }
+        let started = Date().timeIntervalSince1970
         let r = await runAsAdmin(cmd)
         refresh()
-        if r.cancelled { return L("Cancelled.", "Отменено.") }
-        return r.ok ? nil : r.output.trimmingCharacters(in: .whitespacesAndNewlines)
+        if r.cancelled { return L("Cancelled: nothing changed.", "Отменено: ничего не изменилось.") }
+        if r.ok { return nil }
+        // The guard may have just restarted: report its state only once it has
+        // written one after the install, never the old one.
+        let fresh = { (TimeInterval(self.state["updated"] ?? "") ?? 0) >= started }
+        for _ in 0..<10 where installed && !fresh() {
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            refresh()
+        }
+        let v = !installed || fresh() ? verdict : .notRunning
+        return applyFailureReport(output: r.output, saved: TunConfig.loadInstalled() == config, hadConfig: hadConfig,
+                                  protection: L("Protection now: ", "Защита сейчас: ") + v.title + ". " + v.explanation)
     }
 
     /// An agent proposed a config. The settings window opens (or comes to the

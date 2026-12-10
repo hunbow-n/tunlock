@@ -114,6 +114,17 @@ enum ConfigModelTests {
         check("built-in TUN: off by default", !TunConfig.parse(c.render()).builtinTun)
         let lf = LeakOutput("PASS a\nUNCONFIRMED=ipv4 udp\nRESULT=pass\n")
         check("leak test: LF line breaks too", lf.unconfirmed == ["ipv4", "udp"] && lf.lines == ["PASS a"])
+        let failed = "0:349: execution error: install: tunlock.guard did not start; the config is saved, run the installer again (1)\n"
+        check("apply failure: osascript wrapper removed",
+              installerMessage(failed) == "install: tunlock.guard did not start; the config is saved, run the installer again")
+        let report = applyFailureReport(output: failed, saved: true, hadConfig: true, protection: "P")
+        check("apply failure: names the service, keeps protection and the raw text",
+              report.hasPrefix(L("The settings are saved, but the tunlock.guard service",
+                                 "Настройки сохранены, но служба tunlock.guard"))
+                && report.contains("\nP\ninstall: tunlock.guard did not start"))
+        check("apply failure: unsaved config says the previous one stays",
+              applyFailureReport(output: "bad VPS_IP", saved: false, hadConfig: true, protection: "")
+                == L("The settings were not saved: the previous ones stay in force.", "Настройки не сохранены: действуют прежние.") + "\nbad VPS_IP")
         do { try testTerminalIntegration() }
         catch { check("terminal integration: \(error)", false) }
         exit(failures == 0 ? 0 : 1)

@@ -28,6 +28,34 @@ struct RunResult {
     var cancelled: Bool { output.contains("(-128)") }
 }
 
+/// The installer's own words without osascript's wrapper ("0:349: execution error: … (1)").
+func installerMessage(_ output: String) -> String {
+    var s = output.trimmingCharacters(in: .whitespacesAndNewlines)
+    if let r = s.range(of: #"^\d+:\d+: execution error: "#, options: .regularExpression) { s.removeSubrange(r) }
+    if let r = s.range(of: #" \(-?\d+\)$"#, options: .regularExpression) { s.removeSubrange(r) }
+    return s
+}
+
+/// What a failed apply left in force, then the installer's words for diagnosis.
+func applyFailureReport(output: String, saved: Bool, hadConfig: Bool, protection: String) -> String {
+    let raw = installerMessage(output)
+    // install.sh's reload_job names the launchd job that failed.
+    let service = raw.range(of: #"tunlock\.[a-z]+(?= did not start)"#, options: .regularExpression).map { String(raw[$0]) }
+    let what: String
+    if !saved {
+        what = hadConfig ? L("The settings were not saved: the previous ones stay in force.",
+                             "Настройки не сохранены: действуют прежние.")
+            : L("The settings were not saved.", "Настройки не сохранены.")
+    } else if let service {
+        what = L("The settings are saved, but the \(service) service did not start.",
+                 "Настройки сохранены, но служба \(service) не запустилась.")
+    } else {
+        what = L("The settings are saved, but the installer failed.",
+                 "Настройки сохранены, но установка завершилась ошибкой.")
+    }
+    return [what, protection, raw].filter { !$0.isEmpty }.joined(separator: "\n")
+}
+
 func parseRegionPreview(_ output: String) -> [String: String] {
     var values: [String: String] = [:]
     for line in output.split(separator: "\n") {

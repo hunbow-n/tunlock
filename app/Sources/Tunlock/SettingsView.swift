@@ -190,6 +190,7 @@ struct SettingsView: View {
                     Label(text, systemImage: success ? "checkmark.shield.fill" : "exclamationmark.triangle.fill")
                         .foregroundStyle(success ? .green : .orange)
                         .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
                     Spacer()
                     Button(success ? L("Done", "Готово") : L("Back", "Назад")) {
                         if success { loadedDraft = nil; Windows.shared.close("settings") } else { applyStage = .idle }
@@ -767,7 +768,7 @@ struct SettingsView: View {
                 .buttonStyle(.link)
                 .fixedSize(horizontal: false, vertical: true)
             } else if let saveError {
-                Text(saveError).font(.caption).foregroundStyle(.red).lineLimit(3).textSelection(.enabled)
+                Text(saveError).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
             } else if saved {
                 Label(L("Applied", "Применено"), systemImage: "checkmark.circle.fill").foregroundStyle(.green)
             } else if model.needsUpdate {

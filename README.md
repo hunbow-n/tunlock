@@ -127,6 +127,10 @@ cp -R build/Tunlock.app /Applications/ && open /Applications/Tunlock.app
    off still asks, so an AI agent or a script cannot turn protection off on its
    own, even right after you typed a sudo password in the same terminal. The
    switch applies at once and asks for the password both ways.
+   If applying fails, Tunlock says whether the settings were saved, which
+   service did not start and whether protection holds now, with the installer's
+   message below. If the previous guard stops and no replacement reports its
+   state, the status says **Service not running**.
 5. Flip the switch in the menu bar. If AI apps are still running when you
    switch off, confirm or cancel in the Tunlock panel.
 
