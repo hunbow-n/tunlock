@@ -114,6 +114,9 @@ final class StatusModel: ObservableObject {
     private var directCheckedAt = Date.distantPast
     @Published private(set) var rateInterface: String?
     @Published var busy: String?
+    /// install.sh --verify's phase and deadline while it checks the exit.
+    @Published var applyProgress: [String: String] = [:]
+    private var applyStartedAt = TimeInterval.infinity
     @Published var message: String?
     @Published var testOutput: String?
     /// Set when off was asked while AI clients run, or when that could not be checked.
@@ -148,13 +151,12 @@ final class StatusModel: ObservableObject {
     func refresh() {
         installed = FileManager.default.fileExists(atPath: Paths.daemon)
             && FileManager.default.fileExists(atPath: Paths.config)
-        var s: [String: String] = [:]
-        if let text = try? String(contentsOfFile: Paths.state, encoding: .utf8) {
-            for line in text.split(separator: "\n") {
-                if let eq = line.firstIndex(of: "=") { s[String(line[..<eq])] = String(line[line.index(after: eq)...]) }
-            }
-        }
+        let s = parseKeyValues((try? String(contentsOfFile: Paths.state, encoding: .utf8)) ?? "")
         state = s
+        // A file left by an earlier, interrupted apply must not show as this one.
+        var progress = parseKeyValues((try? String(contentsOfFile: Paths.apply, encoding: .utf8)) ?? "")
+        if (TimeInterval(progress["since"] ?? "") ?? 0) < applyStartedAt { progress = [:] }
+        if progress != applyProgress { applyProgress = progress }
         if mode != "protected", offPrompt != nil { cancelOff() }
         let updated = TimeInterval(s["updated"] ?? "") ?? 0
         stale = Date().timeIntervalSince1970 - updated > 10
@@ -330,14 +332,6 @@ final class StatusModel: ObservableObject {
         }
     }
 
-    /// Turns protection on and reports the CLI result (used by the draft review).
-    func turnOn() async -> RunResult {
-        let r = await runCLIAsRoot("on")
-        directCheckedAt = .distantPast
-        refresh()
-        return r
-    }
-
     func runLeakTest() {
         busy = L("Testing for leaks…", "Проверяю утечки…")
         Task {
@@ -350,22 +344,52 @@ final class StatusModel: ObservableObject {
     }
 
     /// Writes the config as root and (re)installs the bundled backend.
+    /// With verify, the installer turns protection on and keeps the config only
+    /// once its exit is verified, else restores the last verified one (#22).
     func apply(_ config: TunConfig, passwordless: Bool,
-               confirmOff: Bool = FileManager.default.fileExists(atPath: Paths.confirmOff)) async -> String? {
+               confirmOff: Bool = FileManager.default.fileExists(atPath: Paths.confirmOff),
+               verify: Bool = false) async -> ApplyReport? {
+        // The menu shows it, and the verdict changes it causes raise no notifications.
+        if verify {
+            busy = L("Applying settings…", "Применяю настройки…")
+            applyStartedAt = Date().timeIntervalSince1970
+        }
+        let report = await install(config, passwordless: passwordless, confirmOff: confirmOff, verify: verify)
+        if verify {
+            busy = nil
+            applyStartedAt = .infinity
+            applyProgress = [:]
+            // The window may be closed or behind: the result must still reach the user.
+            if !NSApp.isActive {
+                Notifier.post(report?.title ?? L("Settings applied", "Настройки применены"),
+                              report?.now ?? L("Protected: exit ", "Защищено: выход ") + exitText())
+            }
+        }
+        return report
+    }
+
+    /// The exit as the guard last verified it: "IP flag country".
+    func exitText(_ s: [String: String]? = nil) -> String {
+        let s = s ?? state, cc = s["egress_country"] ?? ""
+        return [s["egress_ip"] ?? "", cc.isEmpty ? "" : "\(flagEmoji(cc)) \(countryName(cc))"].filter { !$0.isEmpty }.joined(separator: " ")
+    }
+
+    private func install(_ config: TunConfig, passwordless: Bool, confirmOff: Bool, verify: Bool) async -> ApplyReport? {
         let hadConfig = TunConfig.loadInstalled() != nil
         if let error = await config.validate() {
             return applyFailureReport(output: error, saved: false, hadConfig: hadConfig, protection: "")
         }
         let tmp = NSTemporaryDirectory() + "tunlock-\(UUID().uuidString).conf"
-        do { try config.render().write(toFile: tmp, atomically: true, encoding: .utf8) } catch { return error.localizedDescription }
+        do { try config.render().write(toFile: tmp, atomically: true, encoding: .utf8) } catch { return ApplyReport(title: error.localizedDescription) }
         defer { try? FileManager.default.removeItem(atPath: tmp) }
         var cmd = "/bin/bash \(shellQuote(Paths.bundled + "/install.sh")) --user \(shellQuote(NSUserName())) --config \(shellQuote(tmp))"
         if passwordless { cmd += " --sudoers" }
         if confirmOff { cmd += " --confirm-off" }
+        if verify { cmd += " --verify" }
         let started = Date().timeIntervalSince1970
         let r = await runAsAdmin(cmd)
         refresh()
-        if r.cancelled { return L("Cancelled: nothing changed.", "Отменено: ничего не изменилось.") }
+        if r.cancelled { return ApplyReport(title: L("Cancelled: nothing changed.", "Отменено: ничего не изменилось.")) }
         if r.ok { return nil }
         // The guard may have just restarted: report its state only once it has
         // written one after the install, never the old one.
@@ -375,8 +399,10 @@ final class StatusModel: ObservableObject {
             refresh()
         }
         let v = !installed || fresh() ? verdict : .notRunning
+        let now = v == .protected ? L("Protected now: exit ", "Сейчас защищено: выход ") + exitText()
+            : L("Protection now: ", "Защита сейчас: ") + v.title + ". " + v.explanation
         return applyFailureReport(output: r.output, saved: TunConfig.loadInstalled() == config, hadConfig: hadConfig,
-                                  protection: L("Protection now: ", "Защита сейчас: ") + v.title + ". " + v.explanation)
+                                  protection: now, reasonText: { self.closeReason($0, $1) })
     }
 
     /// An agent proposed a config. The settings window opens (or comes to the
@@ -427,9 +453,12 @@ final class StatusModel: ObservableObject {
     }
 
     /// Why the internet is closed or unprotected, and what to do, in one line.
-    func closeReason() -> String {
-        let s = state
-        switch reason {
+    /// A failed apply passes the reason and values the guard saw for those settings.
+    /// shortcut: no_tun and exit_no_answer read the TUN engine from the installed
+    /// config, after a rollback the previous one; add it to the outcome line if that misleads.
+    func closeReason(_ code: String? = nil, _ values: [String: String]? = nil) -> String {
+        let s = values ?? state
+        switch code ?? reason {
         case "sleep": return L("The Mac is going to sleep. The exit is checked again after wake.",
                                "Mac засыпает. После пробуждения выход проверится заново.")
         case "tun_ambiguous": return tunConflictMessage()
@@ -497,7 +526,7 @@ final class StatusModel: ObservableObject {
         }
         busy = L("Pinning the new exit…", "Закрепляю новый выход…")
         Task {
-            let error = await apply(config, passwordless: FileManager.default.fileExists(atPath: Paths.sudoers))
+            let error = await apply(config, passwordless: FileManager.default.fileExists(atPath: Paths.sudoers))?.text
             busy = nil
             message = error
             refresh()
