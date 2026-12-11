@@ -139,6 +139,24 @@ grep -q 'on utun7 inet from 10.20.0.1 to any' "$STUB/anchor" && grep -q 'label "
 expect_eq "guard: connections reset once after rules are in place" "$(wc -l < "$STUB/states.log" | tr -d ' ')" "1"
 rm -rf "$STUB"
 
+# ---- last verified config for install.sh --verify (#22)
+guard_setup; gt 2
+cmp -s "$STUB/db/last-good.conf" "$STUB/conf" && ok "guard: a verified exit saves its config as the last verified" \
+  || ko "guard: a verified exit saves its config as the last verified" "$(ls "$STUB/db")"
+rm -rf "$STUB"
+guard_setup; rm "$STUB/egress"
+cat > "$hook" <<'HOOK'
+#!/bin/bash
+[[ $1 == 0 ]] || exit 0
+echo PROBE_INTERVAL=6 >> "$STUB/conf"; echo 203.0.113.10 > "$STUB/egress"
+# A pending exit check makes the next tick probe at once.
+printf '%s:%s\n' 00000000000000000000000000000086 "$(id -u)" > "$STUB/run/check.take"
+HOOK
+gt 2 "$hook"
+expect_eq "guard: a config replaced after the guard loaded it is not saved as verified" \
+  "$(st egress_ok) $([[ -e $STUB/db/last-good.conf ]] && echo saved || echo none)" "1 none"
+rm -rf "$STUB"
+
 guard_setup
 # Exercise an existing address-only config as the interfaces come and go.
 sed -i '' '/^TUN_MASK=/d' "$STUB/conf"
@@ -1077,6 +1095,46 @@ if [[ -e $STUB/state ]]; then
 else
   ok "failed bootstrap leaves no protected snapshot from the retiring guard"
 fi
+rm -rf "$STUB"
+
+# ---- install --verify: keep a config only with a verified exit, else roll back (#22)
+eval "$(sed -n '/^apply_progress()/,/^}/p; /^verify_exit()/,/^}/p; /^reason_of()/p; /^verify_or_roll_back()/,/^}/p' install.sh)"
+STUB=$(mktemp -d); export STUB
+APPLY_FILE=$STUB/run/apply APPLY_TUN_WAIT=0
+printf '#!/bin/bash\necho "$1" >> "$STUB/cli.log"\n[[ $1 == protect ]] || cat "$STUB/porcelain"\n' > "$STUB/cli"
+chmod +x "$STUB/cli"
+echo a > "$STUB/conf"; echo b > "$STUB/good"
+# shellcheck disable=SC2329  # called by verify_or_roll_back, loaded by eval above
+vr() { ( die() { echo "die: $*"; exit 1; }; roll_back() { echo "roll_back $1 $2"; exit 0; }
+         TUNLOCK_ROLLBACK_INFO=${1:-} verify_or_roll_back "$STUB/cli" "$STUB/conf" "${2:-$STUB/good}" ) }
+failed='reason=entry_down entry=192.0.2.1:1080 upstream=proxy ssh=none egress_ip= egress_country='
+printf 'verdict=protected\nreason=ok\n' > "$STUB/porcelain"
+out=$(vr); rc=$?
+expect_eq "verify: a verified exit keeps the new config" "$out rc=$rc $(head -1 "$STUB/cli.log")" \
+  "tunlock-apply: result=applied rc=0 protect"
+expect_eq "verify: the app sees the phase and whether there is a config to go back to" \
+  "$(grep -E '^(phase|fallback)=' "$APPLY_FILE" | paste -sd ' ' -)" "phase=verifying fallback=1"
+expect_eq "verify: the restored config with a verified exit still reports the rollback" "$(vr "$failed")" \
+  "tunlock-apply: result=rolled_back $failed
+die: rolled back: the new config's exit was not verified (entry_down); restored the last verified config, its exit is verified"
+expect_eq "verify: the restore run shows its own phase" "$(sed -n 's/^phase=//p' "$APPLY_FILE")" "restoring"
+printf 'verdict=blocked\nreason=entry_down\nentry=192.0.2.1:1080\nupstream=proxy\nssh=none\n' > "$STUB/porcelain"
+expect_eq "verify: an unverified exit restores the last verified config with the guard's view" \
+  "$(vr)" "roll_back $STUB/good $failed"
+expect_eq "verify: without a last verified config the internet stays closed" "$(vr '' "$STUB/none" | head -1)" \
+  "tunlock-apply: result=not_verified $failed fallback=none"
+expect_eq "verify: the same config as the last verified one is not restored again" "$(vr '' "$STUB/conf" | head -1)" \
+  "tunlock-apply: result=not_verified $failed fallback=same"
+expect_eq "verify: a restored config without a verified exit never loops" "$(vr "reason=proxy_auth" | head -1)" \
+  "tunlock-apply: result=rollback_failed reason=proxy_auth restore_reason=entry_down"
+# shellcheck disable=SC2034  # read by verify_or_roll_back, loaded by eval above
+APPLY_TUN_WAIT=3
+: > "$STUB/cli.log"; vr >/dev/null
+expect_eq "verify: a definite failure is rolled back without extra waiting" "$(grep -c status "$STUB/cli.log")" "1"
+printf 'verdict=blocked\nreason=no_tun\n' > "$STUB/porcelain"
+: > "$STUB/cli.log"
+expect_eq "verify: a missing TUN interface gets time before a rollback" \
+  "$(vr | cut -d' ' -f1) $( (( $(grep -c status "$STUB/cli.log") > 1 )) && echo waited)" "roll_back waited"
 rm -rf "$STUB"
 
 # ---- install: --confirm-off keeps off behind the password even with --sudoers (#60)

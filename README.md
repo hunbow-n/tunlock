@@ -478,7 +478,11 @@ sessions started outside Tunlock.
 Without the app: `sudo ./install.sh` (the first run creates the config), edit
 the config, then run `sudo ./install.sh` again. Add `--sudoers` to switch
 without a password, and `--confirm-off` to keep the password for switching off.
-Each run without `--confirm-off` clears that setting.
+Each run without `--confirm-off` clears that setting. With `--verify` the
+installer turns protection on and keeps the config only once its exit is
+verified; otherwise it restores the last verified config
+(`/var/db/tunlock/last-good.conf`, saved by the guard) and checks it again.
+Its last `tunlock-apply: result=…` line names the outcome for scripts.
 
 ## Testing
 
