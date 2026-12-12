@@ -1264,7 +1264,6 @@ guard_tick() {
         log "egress verified: $ip${loc:+ ($loc)} via $G_TUN$was$aw"
       fi
       G_EGRESS_OK=1 G_EGRESS_IP=$ip G_EGRESS_AT=$now G_EGRESS_CHECK=ok G_EGRESS_MISSES=0
-      (( G_GOOD_SAVED )) || save_good_conf
     elif [[ -n $ip ]]; then
       log "egress MISMATCH: got $ip${loc:+ ($loc)}, expected $(expected_desc)$was; tunnel closed$aw"
       G_EGRESS_OK=0 G_EGRESS_IP=$ip G_EGRESS_AT=$now G_EGRESS_CHECK=mismatch G_EGRESS_MISSES=0
@@ -1296,6 +1295,9 @@ guard_tick() {
   if pf_anchor_reachable; then G_PF_REACHABLE=1; else G_PF_REACHABLE=0; fi
   G_CONFLICT=$(pf_conflicts | awk 'NR <= 3' | paste -sd ';' -)  # not head: see physical_iface
   pf_rules_live || G_ERROR=${G_ERROR:-"anchor rules missing"}
+  # Verified means protected with the open rules in force, not just a probe
+  # that answered: pf may still reject the rules that open the tunnel.
+  (( G_GOOD_SAVED )) || [[ $(guard_reason) != ok ]] || save_good_conf
   if (( G_WAKE_AT > 0 )) && [[ $G_PHASE == open && $(guard_reason) == ok ]]; then
     log "tunnel reopened $(($(date +%s) - G_WAKE_AT))s after wake"
     G_WAKE_AT=0

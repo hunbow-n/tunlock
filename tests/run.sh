@@ -1137,6 +1137,25 @@ expect_eq "verify: a missing TUN interface gets time before a rollback" \
   "$(vr | cut -d' ' -f1) $( (( $(grep -c status "$STUB/cli.log") > 1 )) && echo waited)" "roll_back waited"
 rm -rf "$STUB"
 
+# A verified exit whose open rules pf rejects is not a verified config: the
+# guard keeps the earlier copy, so the installer can still roll back to it.
+guard_setup; gt 2
+cp "$STUB/db/last-good.conf" "$STUB/good"
+echo PROBE_INTERVAL=6 >> "$STUB/conf"; echo 'phase=open' > "$STUB/pf_fail"
+gt 2
+expect_eq "guard: pf rejecting the open rules after a verified exit is a pf error" \
+  "$(st egress_ok) $(st phase) $(st reason)" "1 emergency pf_error"
+cmp -s "$STUB/db/last-good.conf" "$STUB/good" && ok "guard: rejected open rules keep the earlier verified config" \
+  || ko "guard: rejected open rules keep the earlier verified config" "$(diff "$STUB/good" "$STUB/db/last-good.conf")"
+printf '#!/bin/bash
+[[ $1 == protect ]] || TUNLOCK_CONF=$STUB/conf TUNLOCK_RUN_DIR=$STUB/run %q status --porcelain
+' "$T" > "$STUB/cli"
+chmod +x "$STUB/cli"
+expect_eq "verify: rejected open rules roll back to the earlier verified config" \
+  "$(APPLY_FILE=$STUB/run/apply APPLY_TUN_WAIT=0 vr '' "$STUB/db/last-good.conf" | cut -d' ' -f1-3)" \
+  "roll_back $STUB/db/last-good.conf reason=pf_error"
+rm -rf "$STUB"
+
 # ---- install: --confirm-off keeps off behind the password even with --sudoers (#60)
 eval "$(sed -n '/^sudoers_entry()/,/^}/p' install.sh)"
 expect_eq "sudoers lets off and direct run without a password by default" \
