@@ -5,7 +5,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 OPENSSL=$(command -v /opt/homebrew/opt/openssl@3/bin/openssl /usr/local/opt/openssl@3/bin/openssl openssl | head -1)
-"$OPENSSL" version | grep '^OpenSSL 3' >/dev/null || { echo "needs OpenSSL 3 (brew install openssl@3)" >&2; exit 1; }
+"$OPENSSL" version | grep -E "^OpenSSL [3-9]" >/dev/null || { echo "needs OpenSSL 3 or newer (brew install openssl@3)" >&2; exit 1; }
 [[ ! -e docs/tunlock-release.pem ]] || { echo "docs/tunlock-release.pem exists already" >&2; exit 1; }
 umask 077
 KEY=$(mktemp)
