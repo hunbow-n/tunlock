@@ -162,7 +162,19 @@ cp -R build/Tunlock.app /Applications/ && open /Applications/Tunlock.app
   choosing Sleep still puts the Mac to sleep. The menu shows when it is holding.
 
 The build is ad-hoc signed and not notarized. A copy you build yourself opens
-normally. A downloaded copy needs right-click → **Open** the first time.
+normally. The first time you open a downloaded copy, macOS blocks it: on macOS 15
+and later, open System Settings → Privacy & Security and click **Open Anyway**;
+on macOS 13 and 14, right-click the app and choose **Open**.
+
+Later versions install from the app, without the DMG or the Gatekeeper prompt:
+the arrow button at the bottom of the menu (**Check for Updates…**) downloads the
+new release, checks its signature, replaces the app and restarts it. If
+`/Applications/Tunlock.app` belongs to another user, macOS asks for an
+administrator password. Tunlock also checks for updates once a day and asks
+before installing; when it finds one, the menu shows **Tunlock X is available —
+Update**. Settings → General → Updates shows the version and turns automatic
+checks and automatic installs on or off. When the updated app bundles a newer background service, Settings
+opens: press **Save and apply** to update the service too.
 
 ## Built-in TUN: no extra app
 
@@ -525,9 +537,9 @@ sleep, a Wi-Fi change, a utun renumber, reboot and uninstall.
 
 ## Downloads
 
-GitHub Actions builds `Tunlock.dmg` with `SHA256SUMS.txt` (signed with Ed25519
-once the release key is set). See [docs/RELEASES.md](docs/RELEASES.md) to verify a
-download.
+GitHub Actions builds `Tunlock.dmg` with `SHA256SUMS.txt` and its Ed25519
+signature, and `appcast.xml`, the signed update feed behind **Check for Updates…**.
+See [docs/RELEASES.md](docs/RELEASES.md) to verify a download.
 
 ## Uninstall
 
@@ -557,4 +569,5 @@ test commands, and release conventions.
 [MIT](LICENSE). The app also ships the unmodified
 [sing-box](https://github.com/SagerNet/sing-box) binary (GPLv3 or later), a
 separate program with its license and a link to its source next to it
-(`sing-box.LICENSE`, `sing-box.NOTICE`).
+(`sing-box.LICENSE`, `sing-box.NOTICE`), and the
+[Sparkle](https://sparkle-project.org) update framework (MIT, `Sparkle.LICENSE`).

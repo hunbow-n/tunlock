@@ -93,6 +93,7 @@ struct SettingsView: View {
                 Form {
                     LaunchRegionSection(config: $config, visible: tab == .general)
                     behaviourSection
+                    if Updater.available { UpdatesSection() }
                     TerminalIntegrationSection()
                     dangerSection
                 }
