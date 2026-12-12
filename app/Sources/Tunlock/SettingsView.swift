@@ -28,8 +28,9 @@ struct SettingsView: View {
     @State private var applyStage: ApplyStage = .idle
 
     enum ApplyStage: Equatable {
-        case idle, saving, turningOn
-        case done(text: String, success: Bool)
+        case idle, saving
+        case done(text: String)
+        case failed(ApplyReport)
     }
     @AppStorage("notify") private var notify = true
     @State private var proxyCheck: Check = .idle
@@ -179,23 +180,20 @@ struct SettingsView: View {
                         .keyboardShortcut(.defaultAction)
                         .buttonStyle(.borderedProminent)
                         .disabled(saveBlocker != nil)
-                case .saving, .turningOn:
-                    ProgressView().controlSize(.small)
-                    Text(applyStage == .saving
-                         ? L("Saving and installing the service…", "Сохраняю и устанавливаю службу…")
-                         : L("Turning on: firewall, then the tunnel, then checking the exit…", "Включаю: файрвол, затем туннель, затем проверка выхода…"))
-                        .foregroundStyle(.secondary)
+                case .saving:
+                    ApplyProgressView(model: model)
                     Spacer()
-                case .done(let text, let success):
-                    Label(text, systemImage: success ? "checkmark.shield.fill" : "exclamationmark.triangle.fill")
-                        .foregroundStyle(success ? .green : .orange)
+                case .done(let text):
+                    Label(text, systemImage: "checkmark.shield.fill")
+                        .foregroundStyle(.green)
                         .fixedSize(horizontal: false, vertical: true)
                         .textSelection(.enabled)
                     Spacer()
-                    Button(success ? L("Done", "Готово") : L("Back", "Назад")) {
-                        if success { loadedDraft = nil; Windows.shared.close("settings") } else { applyStage = .idle }
-                    }
-                    .keyboardShortcut(.defaultAction)
+                    Button(L("Done", "Готово")) { loadedDraft = nil; Windows.shared.close("settings") }
+                        .keyboardShortcut(.defaultAction)
+                case .failed(let report):
+                    // The form keeps what the user entered: fixing starts from it.
+                    ApplyReportView(report: report, fix: { applyStage = .idle }, retry: applyAndTurnOn)
                 }
             }
             .padding(.horizontal, 16).padding(.vertical, 12)
@@ -227,42 +225,15 @@ struct SettingsView: View {
         applyStage = .saving
         let version = loadedDraft, snapshot = config
         Task {
-            let error = await model.apply(snapshot, passwordless: passwordless, confirmOff: confirmOff)
+            let report = await model.apply(snapshot, passwordless: passwordless, confirmOff: confirmOff, verify: true)
             confirmOff = FileManager.default.fileExists(atPath: Paths.confirmOff)
-            if let error {
-                applyStage = .done(text: error, success: false)
+            if let report {
+                applyStage = .failed(report)
                 return
             }
             removeDraft(ifStill: version)
-            applyStage = .turningOn
-            // "on" exits 0 only when the guard answered this very request with
-            // protected or blocked; anything else is a failure, whatever the old state says.
-            let r = await model.turnOn()
-            guard r.ok else {
-                let why = r.cancelled ? L("Cancelled: Tunlock was not turned on.", "Отменено: Tunlock не включён.")
-                    : r.output.split(separator: "\n").last { $0.hasPrefix("tunlock:") }.map(String.init)
-                        ?? L("Tunlock could not be turned on.", "Не удалось включить Tunlock.")
-                applyStage = .done(text: why, success: false)
-                return
-            }
-            for _ in 0..<30 where model.verdict != .protected {
-                try? await Task.sleep(nanoseconds: 1_000_000_000)
-                model.refresh()
-            }
-            let s = model.state
-            switch model.verdict {
-            case .protected:
-                let cc = s["egress_country"] ?? ""
-                applyStage = .done(text: L("Protected: exit ", "Защищено: выход ") + "\(s["egress_ip"] ?? "") \(flagEmoji(cc)) \(countryName(cc))",
-                                   success: true)
-            case .blocked:
-                applyStage = .done(text: L("Tunlock is on and waits for a verified exit: the internet stays closed until then. Check that the TUN app is on.",
-                                           "Tunlock включён и ждёт подтверждённого выхода: до этого интернет закрыт. Проверьте, что TUN-приложение включено."),
-                                   success: true)
-            default:
-                let why = r.output.split(separator: "\n").last { $0.hasPrefix("tunlock:") }.map(String.init)
-                applyStage = .done(text: why ?? model.verdict.explanation, success: false)
-            }
+            // The installer kept the config only once its exit was verified.
+            applyStage = .done(text: L("Protected: exit ", "Защищено: выход ") + model.exitText())
         }
     }
 
@@ -775,6 +746,7 @@ struct SettingsView: View {
                 Text(L("A newer service is bundled. Save to update it.", "В приложении более новая служба. Сохраните, чтобы обновить."))
                     .font(.caption).foregroundStyle(.orange)
             }
+            if saving, !model.applyProgress.isEmpty { ApplyProgressView(model: model) }
             Spacer()
             if saving { ProgressView().controlSize(.small) }
             Button(L("Save and apply", "Сохранить и применить"), action: save)
@@ -932,10 +904,10 @@ struct SettingsView: View {
         guard let installed = TunConfig.loadInstalled() else { return }
         applyingConfirmOff = true
         Task {
-            let error = await model.apply(installed, passwordless: FileManager.default.fileExists(atPath: Paths.sudoers), confirmOff: on)
+            let report = await model.apply(installed, passwordless: FileManager.default.fileExists(atPath: Paths.sudoers), confirmOff: on)
             confirmOff = FileManager.default.fileExists(atPath: Paths.confirmOff)
             applyingConfirmOff = false
-            if let error { saveError = error }
+            if let report { saveError = report.text }
         }
     }
 
@@ -945,7 +917,9 @@ struct SettingsView: View {
         let version = loadedDraft  // the draft being saved, fixed now: "Load" may change loadedDraft meanwhile
         let snapshot = config
         Task {
-            saveError = await model.apply(snapshot, passwordless: passwordless, confirmOff: confirmOff)
+            // Under protection a config whose exit fails is rolled back (#22).
+            saveError = await model.apply(snapshot, passwordless: passwordless, confirmOff: confirmOff,
+                                          verify: model.mode == "protected")?.text
             saving = false
             saved = saveError == nil
             // Show what is installed, not what was asked for.

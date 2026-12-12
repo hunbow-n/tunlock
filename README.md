@@ -237,7 +237,16 @@ Then ask: *"Set up Tunlock on my Mac with the tunlock MCP tools."*
 A proposed config is only a **draft**. Tunlock opens a one-screen review:
 connection, TUN app, expected exit, a live exit check, and what goes around the
 tunnel. One button, **Apply and turn on**, saves it, turns protection on and
-says how it ended: protected with the verified exit, or on and waiting for one.
+says how it ended. While it works, a checklist shows each step (firewall,
+SSH or proxy, TUN interface, exit), the cause on the current step and how long
+Tunlock still waits. If the new settings get no verified exit (a wrong port, a
+proxy that does not answer), Tunlock goes back to the last settings whose exit
+it verified and checks that exit again. A missing TUN interface gets up to two
+minutes first, time to switch the TUN app over. Saving the full settings while
+protection is on does the same. Throughout, the internet stays closed until an
+exit is verified. A failed apply says what happened, why, what holds now and
+what to do, keeps the form as entered, and offers to try again or to copy the
+details; a notification brings the result if the window is not in front.
 The full settings are one click away. Advanced keys (`PF_ANCHOR`, `PROBE_URL`,
 `SSH_HOST`) cannot be changed through MCP, and `check_exit` only works on a TUN
 interface, so an agent never learns your direct IP. That way a prompt injection cannot talk an agent into
@@ -478,7 +487,11 @@ sessions started outside Tunlock.
 Without the app: `sudo ./install.sh` (the first run creates the config), edit
 the config, then run `sudo ./install.sh` again. Add `--sudoers` to switch
 without a password, and `--confirm-off` to keep the password for switching off.
-Each run without `--confirm-off` clears that setting.
+Each run without `--confirm-off` clears that setting. With `--verify` the
+installer turns protection on and keeps the config only once its exit is
+verified; otherwise it restores the last verified config
+(`/var/db/tunlock/last-good.conf`, saved by the guard) and checks it again.
+Its last `tunlock-apply: result=…` line names the outcome for scripts.
 
 ## Testing
 

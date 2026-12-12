@@ -117,14 +117,47 @@ enum ConfigModelTests {
         let failed = "0:349: execution error: install: tunlock.guard did not start; the config is saved, run the installer again (1)\n"
         check("apply failure: osascript wrapper removed",
               installerMessage(failed) == "install: tunlock.guard did not start; the config is saved, run the installer again")
-        let report = applyFailureReport(output: failed, saved: true, hadConfig: true, protection: "P")
+        let report = applyFailureReport(output: failed, saved: true, hadConfig: true, protection: "P").text
         check("apply failure: names the service, keeps protection and the raw text",
               report.hasPrefix(L("The settings are saved, but the tunlock.guard service",
                                  "Настройки сохранены, но служба tunlock.guard"))
                 && report.contains("\nP\ninstall: tunlock.guard did not start"))
         check("apply failure: unsaved config says the previous one stays",
-              applyFailureReport(output: "bad VPS_IP", saved: false, hadConfig: true, protection: "")
+              applyFailureReport(output: "bad VPS_IP", saved: false, hadConfig: true, protection: "").text
                 == L("The settings were not saved: the previous ones stay in force.", "Настройки не сохранены: действуют прежние.") + "\nbad VPS_IP")
+        // osascript returns the installer's lines joined with CR.
+        let rolledBack = "0:12: execution error: install: the exit was not verified (entry_down); restoring\r"
+            + "tunlock-apply: result=rolled_back reason=entry_down entry=192.0.2.1:1080 upstream=proxy egress_ip=\r"
+            + "install: rolled back: … (1)"
+        let outcome = ApplyOutcome(output: rolledBack)
+        check("apply outcome: read from the installer's line, CR line endings too",
+              outcome?.result == "rolled_back" && outcome?.values["entry"] == "192.0.2.1:1080" && outcome?.values["egress_ip"] == "")
+        check("apply outcome: none without the line", ApplyOutcome(output: "install: run with sudo") == nil)
+        var seen: [String: String]?
+        let rb = applyFailureReport(output: rolledBack, saved: false, hadConfig: true, protection: "P",
+                                    reasonText: { code, values in seen = values; return "R:" + code })
+        check("apply failure: a rollback says what happened, why with the failed settings' values, and what holds now",
+              rb.title.hasPrefix(L("The new settings did not work. Tunlock went back", "Новые настройки не заработали. Tunlock вернул"))
+                && rb.reason.hasSuffix("R:entry_down") && seen?["entry"] == "192.0.2.1:1080" && rb.now == "P" && !rb.hint.isEmpty
+                && rb.details.contains("tunlock-apply:"))
+        let failedBack = applyFailureReport(output: "tunlock-apply: result=rollback_failed reason=entry_down restore_reason=no_tun",
+                                            saved: false, hadConfig: true, protection: "P",
+                                            reasonText: { code, values in (values == nil ? "now:" : "new:") + code })
+        check("apply failure: a failed rollback names both causes, the previous settings' from the current state",
+              failedBack.reason.contains("new:entry_down") && failedBack.reason.contains("now:no_tun"))
+        check("apply failure: nothing to go back to is said so",
+              applyFailureReport(output: "tunlock-apply: result=not_verified reason=no_tun fallback=none", saved: true,
+                                 hadConfig: true, protection: "").title.contains(L("no earlier verified settings", "более ранних подтверждённых настроек нет")))
+        let progress = ["phase": "verifying", "since": "100", "deadline": "220", "fallback": "1"]
+        let statuses = { (s: [String: String], p: [String: String]) in applySteps(state: s, progress: p).map { "\($0.status)" }.joined(separator: " ") }
+        check("apply steps: before the check begins only installing runs",
+              statuses([:], [:]) == "current pending pending pending pending")
+        check("apply steps: the previous guard's state does not count",
+              statuses(["updated": "99", "pf_enabled": "1", "pf_rules": "5", "pf_reachable": "1", "ssh": "up", "tun": "utun7", "egress_ok": "1"], progress)
+                == "done current pending pending pending")
+        check("apply steps: a proxy waits for its port, then the TUN interface",
+              statuses(["updated": "101", "pf_enabled": "1", "pf_rules": "5", "pf_reachable": "1", "upstream": "proxy", "entry_up": "up"], progress)
+                == "done done done current pending")
         do { try testTerminalIntegration() }
         catch { check("terminal integration: \(error)", false) }
         exit(failures == 0 ? 0 : 1)

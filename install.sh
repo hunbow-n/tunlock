@@ -1,6 +1,6 @@
 #!/bin/bash
 # Install tunlock: root guard (LaunchDaemon) + per-user SSH keeper (LaunchAgent).
-# Usage: sudo ./install.sh [--sudoers] [--confirm-off] [--user NAME] [--config FILE]
+# Usage: sudo ./install.sh [--sudoers] [--confirm-off] [--user NAME] [--config FILE] [--verify]
 #   --sudoers      let the user switch modes and run the leak test without a password
 #                  (without it, an existing passwordless entry is removed)
 #   --confirm-off  turning protection off always asks for the Mac password, even
@@ -8,6 +8,10 @@
 #                  (without it, the setting is cleared)
 #   --user     account that owns the SSH key (default: the one that ran sudo)
 #   --config   validate a proposed config before replacing the installed one
+#   --verify   turn protection on and keep the config only once its exit is
+#              verified; otherwise restore the last verified config and verify
+#              it again. The internet stays closed until an exit is verified.
+#              A missing TUN interface gets up to APPLY_TUN_WAIT seconds first
 set -euo pipefail
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin
 PREFIX=/usr/local
@@ -34,16 +38,84 @@ reload_job() { # domain, label, plist, [guard state file]
   fi
   launchctl bootstrap "$1" "$3" || die "$2 did not start; the config is saved, run the installer again"
 }
+# --verify (#22): the app shows the steps from APPLY_FILE and the guard's state,
+# and reads the outcome from the "tunlock-apply:" line.
+APPLY_FILE=/var/run/tunlock/apply
+APPLY_TUN_WAIT=120  # seconds in all while only the TUN interface is missing
+apply_progress() { # phase seconds fallback(0|1)
+  local now
+  now=$(date +%s)
+  mkdir -p "${APPLY_FILE%/*}"
+  printf 'phase=%s\nsince=%s\ndeadline=%s\nfallback=%s\n' "$1" "$now" "$((now + $2))" "$3" > "$APPLY_FILE.tmp"
+  chmod 644 "$APPLY_FILE.tmp"
+  mv -f "$APPLY_FILE.tmp" "$APPLY_FILE"
+}
+# Turns protection on and waits as tunlock on does. While only the TUN
+# interface is missing it waits up to $2 seconds in all: an external TUN app
+# may still be switching over. When the exit is not verified, prints the
+# guard's view as key=value words.
+verify_exit() { # cli seconds
+  local out reason k deadline=$((SECONDS + $2))
+  "$1" protect >/dev/null 2>&1 || true
+  while :; do
+    out=$("$1" status --porcelain 2>/dev/null) || true
+    grep -qx 'verdict=protected' <<< "$out" && return 0
+    reason=$(sed -n 's/^reason=//p' <<< "$out")
+    [[ $reason == no_tun || $reason == exit_pending ]] && (( SECONDS < deadline )) || break
+    sleep 2
+  done
+  printf 'reason=%s' "${reason:-unknown}"
+  for k in entry upstream ssh egress_ip egress_country; do
+    printf ' %s=%s' "$k" "$(sed -n "s/^$k=//p" <<< "$out")"
+  done
+  echo
+  return 1
+}
+reason_of() { local r=${1%% *}; echo "${r#reason=}"; }
+# Keeps the installed config only once its exit is verified; otherwise
+# reinstalls the last config the guard verified. Protected mode is never left,
+# so pf keeps everything closed until an exit is verified.
+# TUNLOCK_ROLLBACK_INFO marks the run that restores, so it never loops.
+verify_or_roll_back() { # cli conf last-good
+  local info fallback=0 failed=${TUNLOCK_ROLLBACK_INFO:-}
+  [[ -n $failed || ! -s $3 ]] || cmp -s "$3" "$2" || fallback=1
+  apply_progress "$([[ -n $failed ]] && echo restoring || echo verifying)" "$APPLY_TUN_WAIT" "$fallback"
+  if info=$(verify_exit "$1" "$APPLY_TUN_WAIT"); then
+    if [[ -z $failed ]]; then echo "tunlock-apply: result=applied"; return 0; fi
+    echo "tunlock-apply: result=rolled_back $failed"
+    die "rolled back: the new config's exit was not verified ($(reason_of "$failed")); restored the last verified config, its exit is verified"
+  fi
+  if [[ -n $failed ]]; then
+    echo "tunlock-apply: result=rollback_failed $failed restore_reason=$(reason_of "$info")"
+    die "the new config's exit was not verified ($(reason_of "$failed")); restored the last verified config, but its exit was not verified either ($(reason_of "$info")). The internet stays closed"
+  fi
+  if [[ ! -s $3 ]]; then
+    echo "tunlock-apply: result=not_verified $info fallback=none"
+    die "the exit was not verified ($(reason_of "$info")) and there is no earlier verified config to restore. The internet stays closed"
+  fi
+  if (( ! fallback )); then
+    echo "tunlock-apply: result=not_verified $info fallback=same"
+    die "the exit was not verified ($(reason_of "$info")); this config is already the last verified one. The internet stays closed"
+  fi
+  roll_back "$3" "$info"
+}
+roll_back() { # last-good info
+  echo "install: the exit was not verified ($(reason_of "$2")); restoring the last verified config" >&2
+  apply_progress restoring "$APPLY_TUN_WAIT" 0
+  TUNLOCK_ROLLBACK_INFO=$2 exec /bin/bash "$SRC/install.sh" "${ROLLBACK_ARGS[@]}" --config "$1"
+}
 
 [[ $EUID == 0 ]] || die "run with sudo"
 USER_NAME=${SUDO_USER:-}
 CONFIG_SOURCE=''
 SUDOERS=0
 CONFIRM_OFF=0
+VERIFY=0
 while (( $# )); do
   case $1 in
     --sudoers) SUDOERS=1 ;;
     --confirm-off) CONFIRM_OFF=1 ;;
+    --verify) VERIFY=1 ;;
     --user) USER_NAME=${2:-}; shift ;;
     --config) CONFIG_SOURCE=${2:?--config needs a file}; shift ;;
     *) die "unknown option $1" ;;
@@ -179,6 +251,16 @@ if (( CONFIRM_OFF )); then
   install -o root -g wheel -m 644 /dev/null /var/db/tunlock/confirm-off
 else
   rm -f /etc/sudoers.d/tunlock-confirm-off /var/db/tunlock/confirm-off
+fi
+
+if (( VERIFY )); then
+  ROLLBACK_ARGS=(--user "$USER_NAME" --verify)
+  (( ! SUDOERS )) || ROLLBACK_ARGS+=(--sudoers)
+  (( ! CONFIRM_OFF )) || ROLLBACK_ARGS+=(--confirm-off)
+  trap 'rm -f "$APPLY_FILE"' EXIT  # not run on the exec that restores
+  verify_or_roll_back "$PREFIX/libexec/tunlock/tunlock" "$CONF" /var/db/tunlock/last-good.conf
+  echo "Installed and protected: the exit is verified."
+  exit 0
 fi
 
 echo "Installed. Mode: $(cat /var/db/tunlock/mode). Next:"
