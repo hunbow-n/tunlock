@@ -477,7 +477,8 @@ final class StatusModel: ObservableObject {
                      "TCP-порт \(s["entry"] ?? "входа") недоступен. Проверьте прокси или сервер.")
         case "ssh_down": return L("SSH dropped. Waiting for it to reconnect.", "SSH отвалился. Жду переподключения.")
         case "exit_mismatch":
-            return L("The exit changed to ", "Выход сменился на ") + (s["egress_ip"] ?? "") + " " + flagEmoji(s["egress_country"] ?? "")
+            return L("The detected exit (\(exitText(s))) does not match the expected IP or country.",
+                     "Фактический выход (\(exitText(s))) не соответствует ожидаемому IP или стране.")
         case "proxy_auth":
             return L("The SOCKS5 proxy rejected the login or password.", "Прокси SOCKS5 отклонил логин или пароль.")
         case "exit_no_answer":
