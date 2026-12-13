@@ -1295,6 +1295,9 @@ guard_tick() {
   if pf_anchor_reachable; then G_PF_REACHABLE=1; else G_PF_REACHABLE=0; fi
   G_CONFLICT=$(pf_conflicts | awk 'NR <= 3' | paste -sd ';' -)  # not head: see physical_iface
   pf_rules_live || G_ERROR=${G_ERROR:-"anchor rules missing"}
+  # Verified means protected with the open rules in force, not just a probe
+  # that answered: pf may still reject the rules that open the tunnel.
+  (( G_GOOD_SAVED )) || [[ $(guard_reason) != ok ]] || save_good_conf
   if (( G_WAKE_AT > 0 )) && [[ $G_PHASE == open && $(guard_reason) == ok ]]; then
     log "tunnel reopened $(($(date +%s) - G_WAKE_AT))s after wake"
     G_WAKE_AT=0
@@ -1315,7 +1318,7 @@ guard_init() {
   G_PF_ENABLED=0 G_PF_RULES=0 G_PF_REACHABLE=- G_ERROR='' G_APPLIED='' G_PROBE_AT=0 G_LAST_TICK=0
   G_ENTRY=unknown G_ENTRY_AT=0 G_SLEEPING=0 G_WARNING='' G_PHYS='' G_NET='' G_EGRESS_COUNTRY='' G_ACK_NEXT='' G_CONFLICT=''
   G_SVC_AT=0 G_SVC_LEFT=3 G_SVC_CHECK_AT=0 G_SVC_WARN='' G_SVC_HELD='' G_AI_CLOSED=0 G_AI_WARNED='' G_WAKE_AT=0
-  G_EGRESS_MISSES=0 G_PROBE_MISSED=0 G_PROXY_AUTH=0
+  G_EGRESS_MISSES=0 G_PROBE_MISSED=0 G_PROXY_AUTH=0 G_GOOD_SAVED=0
   # tunlock-sleepwatch signals a sleep request: it cuts the pause between
   # ticks and a running exit check short, so the ack fits the helper's 5 s.
   G_SLEEP_SIGNAL=0
@@ -1353,6 +1356,17 @@ checks_dirs() {
 }
 
 conf_hash() { shasum -a 256 < "$CONF" 2>/dev/null | awk '{ print $1 }'; }
+
+# install.sh --verify restores this copy when a new config gets no verified
+# exit (#22). Only the config this guard loaded counts: the installer replaces
+# the file before it restarts the guard, so a newer file is not yet verified.
+save_good_conf() {
+  local tmp=$STATE_DIR/last-good.conf.$$
+  if cp "$CONF" "$tmp" 2>/dev/null && [[ $(shasum -a 256 < "$tmp" | awk '{ print $1 }') == "$G_CONF_HASH" ]]; then
+    chmod 644 "$tmp" && mv -f "$tmp" "$STATE_DIR/last-good.conf" && G_GOOD_SAVED=1
+  fi
+  rm -f "$tmp"
+}
 
 # Requests are read by a scanner in the background, never by the tick: the
 # directory is writable by everyone, and listing a huge one would hold up

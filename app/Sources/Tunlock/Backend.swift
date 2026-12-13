@@ -6,6 +6,8 @@ enum Paths {
     static let config = ProcessInfo.processInfo.environment["TUNLOCK_UI_CONFIG"] ?? "/usr/local/etc/tunlock.conf"
     // Overridable only for UI snapshots (tools/snapshot.swift).
     static let state = ProcessInfo.processInfo.environment["TUNLOCK_UI_STATE"] ?? "/var/run/tunlock/state"
+    /// Written by install.sh --verify while it checks the exit (#22).
+    static let apply = "/var/run/tunlock/apply"
     static let daemon = ProcessInfo.processInfo.environment["TUNLOCK_UI_DAEMON"] ?? "/Library/LaunchDaemons/tunlock.guard.plist"
     static let sudoers = "/etc/sudoers.d/tunlock"
     /// Root-owned: off asks for the Mac password even with the sudoers entry (install.sh --confirm-off).
@@ -36,9 +38,64 @@ func installerMessage(_ output: String) -> String {
     return s
 }
 
-/// What a failed apply left in force, then the installer's words for diagnosis.
-func applyFailureReport(output: String, saved: Bool, hadConfig: Bool, protection: String) -> String {
+/// The installer's outcome line under --verify: "tunlock-apply: result=… reason=…".
+/// The other values are the guard's view of the failed exit (entry, upstream, …).
+struct ApplyOutcome: Equatable {
+    var result: String
+    var values: [String: String]
+
+    init?(output: String) {
+        guard let r = output.range(of: #"tunlock-apply: [^\r\n]*"#, options: .regularExpression) else { return nil }
+        values = parseKeyValues(output[r].dropFirst("tunlock-apply: ".count).replacingOccurrences(of: " ", with: "\n"))
+        result = values["result"] ?? ""
+    }
+}
+
+/// How an apply ended, in the order a reader needs it: what happened, why,
+/// what is in force now, what to do. The installer's own words go last.
+struct ApplyReport: Equatable {
+    var title: String
+    var reason = ""
+    var now = ""
+    var hint = ""
+    var details = ""
+    var text: String { [title, reason, now, hint, details].filter { !$0.isEmpty }.joined(separator: "\n") }
+}
+
+/// What a failed apply left in force. `reasonText` turns the guard's reason
+/// code into words; without values it describes the current state.
+func applyFailureReport(output: String, saved: Bool, hadConfig: Bool, protection: String,
+                        reasonText: (String, [String: String]?) -> String = { code, _ in code }) -> ApplyReport {
     let raw = installerMessage(output)
+    if let o = ApplyOutcome(output: output), o.result != "applied" {
+        let why = L("Why: ", "Причина: ") + reasonText(o.values["reason"] ?? "unknown", o.values)
+        let fix = L("Fix the cause, then apply the settings again.",
+                    "Устраните причину и примените настройки снова.")
+        switch o.result {
+        case "rolled_back":
+            return ApplyReport(title: L("The new settings did not work. Tunlock went back to the last settings with a verified exit.",
+                                        "Новые настройки не заработали. Tunlock вернул последние настройки с подтверждённым выходом."),
+                               reason: why, now: protection, hint: fix, details: raw)
+        case "rollback_failed":
+            let restore = reasonText(o.values["restore_reason"] ?? "unknown", nil)
+            return ApplyReport(title: L("The new settings did not work, and the last verified settings got no verified exit either.",
+                                        "Новые настройки не заработали, и последние подтверждённые настройки тоже не дали подтверждённого выхода."),
+                               reason: why + "\n" + L("Previous settings: ", "Прежние настройки: ") + restore,
+                               now: protection,
+                               hint: L("The internet stays closed until an exit is verified. Check the connection and the TUN app.",
+                                       "Интернет закрыт, пока выход не подтвердится. Проверьте подключение и TUN-приложение."),
+                               details: raw)
+        default:
+            let title = o.values["fallback"] == "same"
+                ? L("These settings got no verified exit. They are the last verified ones, so there is nothing to go back to.",
+                    "Эти настройки не дали подтверждённого выхода. Они и есть последние подтверждённые, возвращать нечего.")
+                : L("The new settings got no verified exit, and there are no earlier verified settings to go back to.",
+                    "Новые настройки не дали подтверждённого выхода, а более ранних подтверждённых настроек нет.")
+            return ApplyReport(title: title, reason: why, now: protection,
+                               hint: L("The internet stays closed until the exit is verified. ", "Интернет закрыт, пока выход не подтвердится. ") + fix,
+                               details: raw)
+        }
+    }
     // install.sh's reload_job names the launchd job that failed.
     let service = raw.range(of: #"tunlock\.[a-z]+(?= did not start)"#, options: .regularExpression).map { String(raw[$0]) }
     let what: String
@@ -53,17 +110,48 @@ func applyFailureReport(output: String, saved: Bool, hadConfig: Bool, protection
         what = L("The settings are saved, but the installer failed.",
                  "Настройки сохранены, но установка завершилась ошибкой.")
     }
-    return [what, protection, raw].filter { !$0.isEmpty }.joined(separator: "\n")
+    return ApplyReport(title: what, now: protection, details: raw)
 }
 
-func parseRegionPreview(_ output: String) -> [String: String] {
+/// One line of the apply checklist. Steps before the current one are done.
+struct ApplyStep: Equatable {
+    enum Status { case done, current, pending }
+    var title: String
+    var status: Status
+}
+
+/// The checklist while install.sh --verify runs, from its progress file and
+/// the guard's state. Only a state written after the check began counts: an
+/// older one belongs to the guard that ran the previous settings.
+func applySteps(state s: [String: String], progress p: [String: String]) -> [ApplyStep] {
+    let since = TimeInterval(p["since"] ?? "")
+    let fresh = since.map { (TimeInterval(s["updated"] ?? "") ?? 0) >= $0 } ?? false
+    let proxy = s["upstream"] == "proxy"
+    let checks: [(String, Bool)] = [
+        (L("Settings saved, service installed", "Настройки сохранены, служба установлена"), since != nil),
+        (L("Firewall rules in force", "Правила файрвола действуют"),
+         fresh && s["pf_enabled"] == "1" && (Int(s["pf_rules"] ?? "") ?? 0) > 0 && s["pf_reachable"] == "1"),
+        (proxy ? L("Proxy port answers", "Порт прокси отвечает") : L("SSH connected", "SSH подключён"),
+         fresh && (proxy ? s["entry_up"] == "up" : s["ssh"] == "up")),
+        (L("TUN interface found", "TUN-интерфейс найден"), fresh && !(s["tun"] ?? "").isEmpty),
+        (L("Exit verified", "Выход подтверждён"), fresh && s["egress_ok"] == "1"),
+    ]
+    let current = checks.firstIndex { !$0.1 } ?? checks.count
+    return checks.enumerated().map { i, c in
+        ApplyStep(title: c.0, status: i < current ? .done : i == current ? .current : .pending)
+    }
+}
+
+func parseKeyValues(_ text: String) -> [String: String] {
     var values: [String: String] = [:]
-    for line in output.split(separator: "\n") {
+    for line in text.split(separator: "\n") {
         guard let separator = line.firstIndex(of: "=") else { continue }
         values[String(line[..<separator])] = String(line[line.index(after: separator)...])
     }
     return values
 }
+
+func parseRegionPreview(_ output: String) -> [String: String] { parseKeyValues(output) }
 
 enum LaunchRegionMode: String, CaseIterable, Identifiable {
     case system, country, manual

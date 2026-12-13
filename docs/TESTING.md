@@ -115,6 +115,17 @@ evaluated earlier would decide first and hide what tunlock does.
     turns it off. Unchecking the setting shows the password prompt at once;
     Cancel leaves it checked. Quitting the app (Cmd+Q) leaves the status
     unchanged.
+14. **Rollback of failed settings** (#22). With a verified exit, keep the loop
+    from step 6 running and apply settings with a wrong proxy or forward port.
+    The loop must show no direct IP at any point. While it works, the app's
+    checklist must stop at the failing step with its cause and a countdown,
+    then show the return to the previous settings. It must end `PROTECTED`
+    with the previous exit and a report that names the cause;
+    `/usr/local/etc/tunlock.conf` is the previous one again. Apply settings
+    that need the TUN app switched over, and switch it within two minutes: the
+    new settings must stay, with no rollback. Repeat twice: after `sudo rm /var/db/tunlock/last-good.conf` (nothing
+    to restore), and with the TUN app off (the previous settings fail too).
+    Both times the status must stay `BLOCKED` and the app must say what happened.
 
 ## Results
 
