@@ -59,6 +59,13 @@ func describeLogLine(_ line: String, id: Int, today: String) -> LogEvent? {
         return ev("checkmark.shield.fill", .green, L("Exit verified: ", "Выход подтверждён: ") + ipCountry(after: "verified: "))
     case msg.hasPrefix("egress MISMATCH"):
         return ev("xmark.shield.fill", .red, L("Foreign exit ", "Чужой выход ") + ipCountry(after: "got ") + L(": internet closed", ": интернет закрыт"))
+    case msg.hasPrefix("exit changed: "):
+        // "exit changed: OLD -> NEW; AI clients running: claude, codex|none|unknown"
+        let parts = msg.dropFirst("exit changed: ".count).components(separatedBy: "; AI clients running: ")
+        let clients = parts.count > 1 ? parts[1] : "unknown"
+        let named = clients == "none" ? L("none", "нет") : clients == "unknown" ? L("unknown", "неизвестно") : clients
+        return ev("arrow.left.arrow.right.circle", .orange,
+                  L("Exit changed: ", "Выход сменился: ") + parts[0] + L(". AI clients running: ", ". Запущены AI-клиенты: ") + named)
     case msg.hasPrefix("egress check got no answer"):
         return ev("exclamationmark.triangle.fill", .orange, L("Exit check got no answer: internet closed", "Проверка выхода без ответа: интернет закрыт"))
     case msg.hasPrefix("egress check expired"):

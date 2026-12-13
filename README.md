@@ -144,7 +144,9 @@ cp -R build/Tunlock.app /Applications/ && open /Applications/Tunlock.app
   country (for rotating proxies), or both. **Check the exit now** shows the IP
   and country, and one click pins them.
 - **Activity tab.** New events appear while the tab is open, including network
-  changes, exit checks, wake events, and SSH disconnects. The leak test is here too.
+  changes, exit checks, wake events, and SSH disconnects. When a verified exit
+  changes its IP or country, the tab names the AI clients that were running then.
+  The leak test is here too.
 - **When the exit changes**, the menu says where to, keeps the internet closed
   and offers **Pin…**, but only for when you changed the server yourself.
 - **Notifications** tell you when the internet closes and when protection

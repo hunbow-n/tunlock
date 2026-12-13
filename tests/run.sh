@@ -509,6 +509,35 @@ $(grep -c 'egress verified: 203.0.113.10 (NL) via utun7, previously 192.0.2.55' 
 expect_eq "network: PF confirms the probe phase before the new exit check returns" \
   "$(awk '/network: / { changed=1 } changed && /pf: phase probe/ { closed=1 } /egress MISMATCH/ { print closed+0; exit }' "$STUB/guard.log")" "1"
 rm -rf "$STUB"
+# A verified exit that moves is logged once, with the AI clients running then (#73).
+exit_change_ticks() { # extra-conf ps(ok|fail) ip-after-tick-0; the country turns DE after tick 2
+  local stubs
+  guard_setup
+  printf '%s\n' "$1" >> "$STUB/conf"
+  echo "$3" > "$STUB/next_egress"
+  stubs=$(mktemp -d); cp "$STUBS"/* "$stubs/"
+  printf '#!/bin/bash\nif [[ $1 == +%%s ]]; then cat "$STUB/clock"; else exec /bin/date "$@"; fi\n' > "$stubs/date"; chmod +x "$stubs/date"
+  [[ $2 == ok ]] || { printf '#!/bin/bash\nexit 1\n' > "$stubs/ps"; chmod +x "$stubs/ps"; }
+  date +%s > "$STUB/clock"
+  cat > "$hook" <<'EOF2'
+#!/bin/bash
+echo "$(($(cat "$STUB/clock") + 6))" > "$STUB/clock"
+case $1 in
+  0) cp "$STUB/next_egress" "$STUB/egress" ;;
+  2) echo DE > "$STUB/egress_country" ;;
+esac
+EOF2
+  TUNLOCK_AI_APPS=bash STUBS=$stubs gt 4 "$hook"
+  rm -rf "$stubs"
+}
+exit_change_ticks $'EXPECTED_EGRESS=any\nEXPECTED_COUNTRY=NL' ok 203.0.113.11
+expect_eq "exit change: a new IP is logged once with the running AI clients, a foreign country is not a change" \
+  "$(grep -c 'exit changed:' "$STUB/guard.log") $(grep -c 'exit changed: 203.0.113.10 (NL) -> 203.0.113.11 (NL); AI clients running: bash$' "$STUB/guard.log")" "1 1"
+rm -rf "$STUB"
+exit_change_ticks '' fail 203.0.113.10
+expect_eq "exit change: a new country is logged once, an unreadable process list as unknown" \
+  "$(grep -c 'exit changed:' "$STUB/guard.log") $(grep -c 'exit changed: 203.0.113.10 (NL) -> 203.0.113.10 (DE); AI clients running: unknown$' "$STUB/guard.log")" "1 1"
+rm -rf "$STUB"
 
 guard_setup
 printf 'UPSTREAM=proxy\nPROXY_HOST=198.51.100.20\nPROXY_PORT=8388\nTUN_ADDR=10.20.0.1\n' > "$STUB/conf"

@@ -1258,6 +1258,7 @@ guard_tick() {
     [[ -z $ip ]] || G_EGRESS_COUNTRY=$loc
     [[ -z $ip || -z $G_EGRESS_IP || $ip == "$G_EGRESS_IP" ]] || was=", previously $G_EGRESS_IP"
     if egress_matches "$ip" "$loc"; then
+      log_exit_change "$ip" "$loc"
       if [[ $G_EGRESS_OK == 1 && $ip == "$G_EGRESS_IP" ]]; then
         (( G_EGRESS_MISSES == 0 )) || log "egress answers again after $G_EGRESS_MISSES missed check(s)"
       else
@@ -1306,6 +1307,20 @@ guard_tick() {
 
 # Everything that may leave outside the tunnel. A change means old pf states
 # may now allow traffic the new policy forbids.
+# Services may ask to sign in again when the exit moves: name the AI clients
+# running at that moment, once per change (#73). Only verified exits count, and
+# only while this guard runs: a restarted guard starts from its first exit.
+log_exit_change() { # ip country
+  local clients
+  if [[ -n $G_EXIT_IP ]] && [[ $1 != "$G_EXIT_IP" || ( -n $2 && -n $G_EXIT_CC && $2 != "$G_EXIT_CC" ) ]]; then
+    if clients=$(ai_clients 2>/dev/null); then clients=${clients//$'\n'/, }; else clients=unknown; fi
+    log "exit changed: $G_EXIT_IP${G_EXIT_CC:+ ($G_EXIT_CC)} -> $1${2:+ ($2)}; AI clients running: ${clients:-none}"
+  fi
+  # A lookup without a country keeps the known one for the same IP.
+  [[ $1 == "$G_EXIT_IP" && -z $2 ]] || G_EXIT_CC=$2
+  G_EXIT_IP=$1
+}
+
 policy_fingerprint() {
   # UPSTREAM too: a proxy entry passes TCP and UDP, an SSH entry only TCP.
   echo "upstream=$UPSTREAM entry=$ENTRY_HOST:$ENTRY_PORT bypass=${BYPASS_LIST[*]-} dns=${DNS_SERVERS[*]-} anchor=$PF_ANCHOR"
@@ -1318,7 +1333,7 @@ guard_init() {
   G_PF_ENABLED=0 G_PF_RULES=0 G_PF_REACHABLE=- G_ERROR='' G_APPLIED='' G_PROBE_AT=0 G_LAST_TICK=0
   G_ENTRY=unknown G_ENTRY_AT=0 G_SLEEPING=0 G_WARNING='' G_PHYS='' G_NET='' G_EGRESS_COUNTRY='' G_ACK_NEXT='' G_CONFLICT=''
   G_SVC_AT=0 G_SVC_LEFT=3 G_SVC_CHECK_AT=0 G_SVC_WARN='' G_SVC_HELD='' G_AI_CLOSED=0 G_AI_WARNED='' G_WAKE_AT=0
-  G_EGRESS_MISSES=0 G_PROBE_MISSED=0 G_PROXY_AUTH=0 G_GOOD_SAVED=0
+  G_EGRESS_MISSES=0 G_PROBE_MISSED=0 G_PROXY_AUTH=0 G_GOOD_SAVED=0 G_EXIT_IP='' G_EXIT_CC=''
   # tunlock-sleepwatch signals a sleep request: it cuts the pause between
   # ticks and a running exit check short, so the ack fits the helper's 5 s.
   G_SLEEP_SIGNAL=0
