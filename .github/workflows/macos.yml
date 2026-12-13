@@ -124,6 +124,9 @@ jobs:
           "$sb/sing-box" version
           "$sb/sing-box" check -c tests/fixtures/singbox.json
           test -s "$sb/sing-box.LICENSE" && test -s "$sb/sing-box.NOTICE"
+          # Sparkle (Check for Updates…) is linked from the app and ships with its license.
+          test -s build/Tunlock.app/Contents/Resources/Sparkle.LICENSE
+          otool -L build/Tunlock.app/Contents/MacOS/Tunlock | grep -q '@rpath/Sparkle.framework/'
           [[ " $(lipo -archs "$sb/tunlock-tun-dns") " == *" arm64 "* ]]
 
       - name: MCP server answers like an agent expects
@@ -170,7 +173,8 @@ jobs:
   release:
     needs: [build, pf-live]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.build.outputs.release_tag != ''
-    runs-on: ubuntu-latest
+    # macOS: Sparkle's generate_appcast signs the update feed and runs only there.
+    runs-on: macos-26
     # The release key is a secret of this environment, which only main may use
     # (Settings > Environments > release > Deployment branches: main).
     environment: release
@@ -181,33 +185,59 @@ jobs:
         with:
           persist-credentials: false
           path: src
-          sparse-checkout: docs/tunlock-release.pem
+          sparse-checkout: |
+            docs/tunlock-release.pem
+            tools/fetch-sparkle.sh
           sparse-checkout-cone-mode: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: Tunlock-macOS
-      - name: Sign checksums (when the release key is set)
+      # One key signs everything: SHA256SUMS.txt for manual checks, and the DMG
+      # and appcast.xml that Sparkle verifies before it installs an update.
+      - name: Sign checksums and the update feed
         shell: bash
         env:
           RELEASE_KEY: ${{ secrets.TUNLOCK_RELEASE_KEY }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ needs.build.outputs.release_tag }}
         run: |
-          sha256sum --check SHA256SUMS.txt
+          shasum -a 256 -c SHA256SUMS.txt
           if [[ -z "$RELEASE_KEY" ]]; then
-            echo "No release key: SHA256SUMS.txt stays unsigned."
-            exit 0
+            echo "TUNLOCK_RELEASE_KEY is not set: the update feed cannot be signed. See docs/RELEASES.md." >&2
+            exit 1
           fi
           pem=src/docs/tunlock-release.pem
           if [[ ! -f "$pem" ]]; then
             echo "TUNLOCK_RELEASE_KEY is set, but docs/tunlock-release.pem is not committed." >&2
             exit 1
           fi
-          key=$(mktemp)
-          trap 'rm -f "$key"' EXIT
-          printf '%s\n' "$RELEASE_KEY" > "$key"
-          openssl pkeyutl -sign -inkey "$key" -rawin -in SHA256SUMS.txt | base64 -w0 > SHA256SUMS.txt.sig
-          echo >> SHA256SUMS.txt.sig
-          openssl pkeyutl -verify -pubin -inkey "$pem" -rawin -in SHA256SUMS.txt \
+          work=$(mktemp -d)
+          trap 'rm -rf "$work"' EXIT
+          printf '%s\n' "$RELEASE_KEY" > "$work/key.pem"
+          # Sparkle takes the raw 32-byte Ed25519 seed, the tail of the 48-byte PKCS#8 DER.
+          grep -v -- ----- "$work/key.pem" | tr -d '\n' | base64 -d > "$work/key.der"
+          if [[ $(wc -c < "$work/key.der") -ne 48 ]]; then
+            echo "TUNLOCK_RELEASE_KEY is not an Ed25519 private key from tools/release-key.sh." >&2
+            exit 1
+          fi
+          tail -c 32 "$work/key.der" | base64 > "$work/sparkle.key"
+          bash src/tools/fetch-sparkle.sh "$work/sparkle"
+
+          "$work/sparkle/bin/sign_update" -f "$work/sparkle.key" -p SHA256SUMS.txt > SHA256SUMS.txt.sig
+          # The secret must match the committed public key: the app trusts only that one.
+          openssl=$(command -v /opt/homebrew/opt/openssl@3/bin/openssl /opt/homebrew/bin/openssl openssl | head -1)
+          "$openssl" pkeyutl -verify -pubin -inkey "$pem" -rawin -in SHA256SUMS.txt \
             -sigfile <(base64 -d < SHA256SUMS.txt.sig)
+
+          mkdir "$work/feed"
+          cp Tunlock.dmg "$work/feed/"
+          "$work/sparkle/bin/generate_appcast" --ed-key-file "$work/sparkle.key" \
+            --download-url-prefix "https://github.com/$GH_REPO/releases/download/$RELEASE_TAG/" \
+            --full-release-notes-url "https://github.com/$GH_REPO/releases/tag/$RELEASE_TAG" \
+            --link "https://github.com/$GH_REPO" "$work/feed"
+          cp "$work/feed/appcast.xml" appcast.xml
+          grep -q "<sparkle:version>${RELEASE_TAG#v}</sparkle:version>" appcast.xml
+          grep -q '<!-- sparkle-signatures:' appcast.xml
       - name: Publish GitHub Release
         shell: bash
         env:
@@ -221,11 +251,8 @@ jobs:
             echo "A release was published after this build was prepared. Current release: $latest_tag."
             exit 0
           fi
-          sha256sum --check SHA256SUMS.txt
-          assets=(Tunlock.dmg SHA256SUMS.txt)
-          if [[ -f SHA256SUMS.txt.sig ]]; then
-            assets+=(SHA256SUMS.txt.sig)
-          fi
+          shasum -a 256 -c SHA256SUMS.txt
+          assets=(Tunlock.dmg SHA256SUMS.txt SHA256SUMS.txt.sig appcast.xml)
 
           tag_ref="refs/tags/$RELEASE_TAG"
           tagged_commit=$(git -c credential.helper= -c 'credential.helper=!gh auth git-credential' \
@@ -240,18 +267,13 @@ jobs:
           fi
 
           # gh stages assets in a draft. Resume an interrupted upload for this commit.
-          draft=$(gh api --paginate "repos/$GH_REPO/releases" \
-            --jq '.[] | select(.draft and .tag_name == env.RELEASE_TAG) | [.target_commitish, any(.assets[]; .name == "SHA256SUMS.txt.sig")] | @tsv')
-          IFS=$'\t' read -r draft_target draft_signed <<< "$draft"
+          draft_target=$(gh api --paginate "repos/$GH_REPO/releases" \
+            --jq '.[] | select(.draft and .tag_name == env.RELEASE_TAG) | .target_commitish')
           if [[ -z "$draft_target" ]]; then
             gh release create "$RELEASE_TAG" "${assets[@]}" --verify-tag --target "$GITHUB_SHA" \
               --title "Tunlock ${RELEASE_TAG#v}" --notes-file release-notes.md \
               --latest --draft=false --prerelease=false
           elif [[ "$draft_target" == "$GITHUB_SHA" ]]; then
-            if [[ "$draft_signed" == true && ! -f SHA256SUMS.txt.sig ]]; then
-              echo "Cannot replace a signed draft with an unsigned build." >&2
-              exit 1
-            fi
             gh release upload "$RELEASE_TAG" "${assets[@]}" --clobber
             gh release edit "$RELEASE_TAG" --notes-file release-notes.md --draft=false --prerelease=false --latest
           else

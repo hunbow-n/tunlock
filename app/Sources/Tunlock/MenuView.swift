@@ -8,6 +8,7 @@ enum HopNames {
 
 struct MenuView: View {
     @EnvironmentObject var model: StatusModel
+    @ObservedObject private var updater = Updater.shared
     @AppStorage(HopNames.entryKey) private var entryName = ""
     @AppStorage(HopNames.exitKey) private var exitName = ""
 
@@ -93,6 +94,13 @@ struct MenuView: View {
             if let message = model.message {
                 Text(message).font(.caption).foregroundStyle(.red).textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
+            }
+            if let version = updater.foundVersion {
+                Button { updater.checkForUpdates() } label: {
+                    Label(L("Tunlock \(version) is available — Update", "Доступен Tunlock \(version) — Обновить"),
+                          systemImage: "arrow.down.circle.fill")
+                }
+                .buttonStyle(.link)
             }
         }
         .fixedSize(horizontal: false, vertical: true)
@@ -425,6 +433,14 @@ struct MenuView: View {
                     .disabled(model.busy != nil)
             }
             Spacer()
+            if Updater.available {
+                Button {
+                    updater.checkForUpdates()
+                } label: { Image(systemName: "arrow.down.circle") }
+                    .help(L("Check for Updates…", "Проверить обновления…"))
+                    .accessibilityLabel(L("Check for Updates…", "Проверить обновления…"))
+                    .disabled(!updater.canCheck)
+            }
             Button {
                 Windows.shared.showAgent()
             } label: { Image(systemName: "sparkles") }

@@ -30,9 +30,11 @@ struct TunlockApp: App {
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
-        // First launch: nothing to show in the menu yet, so open the setup.
-        // First launch, or an agent's draft waiting: open the settings once the model exists.
-        if !StatusModel.shared.installed || StatusModel.shared.draftID != nil { Windows.shared.showSettings() }
+        // First launch, an agent's draft waiting, or an updated app with an older
+        // service (Settings offers to update it): open the settings once the model exists.
+        Updater.shared.start()
+        let model = StatusModel.shared
+        if !model.installed || model.draftID != nil || model.needsUpdate { Windows.shared.showSettings() }
         if Notifier.enabled { Notifier.requestPermission() }
     }
 }

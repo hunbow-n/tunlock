@@ -26,9 +26,23 @@ YAML
   FLAGS=(-vfsoverlay "$TMP/overlay.yaml" -Xcc -ivfsoverlay -Xcc "$TMP/overlay.yaml")
 fi
 
+# Sparkle updates the app from the menu: pinned release, checked by SHA-256.
+bash tools/fetch-sparkle.sh "$TMP/sparkle"
+# Sparkle verifies updates with the public half of the release key, the same
+# key that signs SHA256SUMS.txt. A build without docs/tunlock-release.pem gets
+# no key and hides "Check for Updates…".
+ED_KEY=
+if [[ -f docs/tunlock-release.pem ]]; then
+  grep -v -- ----- docs/tunlock-release.pem | tr -d '\n' | base64 -d > "$TMP/release-pub.der"
+  # An Ed25519 public key in DER is 44 bytes: a fixed 12-byte header, then the raw key.
+  [[ $(wc -c < "$TMP/release-pub.der") -eq 44 ]] || { echo "docs/tunlock-release.pem is not an Ed25519 public key" >&2; exit 1; }
+  ED_KEY=$(tail -c 32 "$TMP/release-pub.der" | base64)
+fi
+
 compile() { # arch
   swiftc -O -swift-version 5 -parse-as-library -target "$1-apple-macos13.0" ${FLAGS[@]+"${FLAGS[@]}"} \
     -framework SystemConfiguration -framework ServiceManagement -framework UserNotifications \
+    -F "$TMP/sparkle" -framework Sparkle -Xlinker -rpath -Xlinker @executable_path/../Frameworks \
     app/Sources/Tunlock/*.swift -o "$TMP/Tunlock-$1"
 }
 echo "Compiling Tunlock ${VERSION}..."
@@ -36,7 +50,7 @@ compile arm64
 compile x86_64
 
 rm -rf "$APP"
-mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/backend/bin/codex-zsh" "$APP/Contents/Resources/backend/launchd"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Frameworks" "$APP/Contents/Resources/backend/bin/codex-zsh" "$APP/Contents/Resources/backend/launchd"
 lipo -create "$TMP/Tunlock-arm64" "$TMP/Tunlock-x86_64" -output "$APP/Contents/MacOS/Tunlock"
 # The guard's sleep helper (IOKit): closes the tunnel before the Mac sleeps.
 for arch in arm64 x86_64; do
@@ -45,8 +59,9 @@ for arch in arm64 x86_64; do
   swiftc -O -swift-version 5 -target "$arch-apple-macos13.0" ${FLAGS[@]+"${FLAGS[@]}"} -framework SystemConfiguration \
     app/Helpers/TUNResolver.swift -o "$TMP/tun-dns-$arch"
 done
-sed "s/@VERSION@/$VERSION/g" app/Info.plist > "$APP/Contents/Info.plist"
-cp app/Resources/AppIcon.icns "$APP/Contents/Resources/"
+sed -e "s/@VERSION@/$VERSION/g" -e "s|@ED_KEY@|$ED_KEY|g" app/Info.plist > "$APP/Contents/Info.plist"
+cp app/Resources/AppIcon.icns "$TMP/sparkle/Sparkle.LICENSE" "$APP/Contents/Resources/"
+ditto "$TMP/sparkle/Sparkle.framework" "$APP/Contents/Frameworks/Sparkle.framework"
 B=$APP/Contents/Resources/backend
 sed "s/^VERSION=.*/VERSION=$VERSION/" bin/tunlock > "$B/bin/tunlock"
 cp bin/codex-zsh/.zshenv "$B/bin/codex-zsh/"

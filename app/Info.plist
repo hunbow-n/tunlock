@@ -29,6 +29,16 @@
 		<string>en</string>
 		<string>ru</string>
 	</array>
+	<key>SUFeedURL</key>
+	<string>https://github.com/hunbow-n/tunlock/releases/latest/download/appcast.xml</string>
+	<key>SUPublicEDKey</key>
+	<string>@ED_KEY@</string>
+	<key>SUVerifyUpdateBeforeExtraction</key>
+	<true/>
+	<key>SURequireSignedFeed</key>
+	<true/>
+	<key>SUEnableAutomaticChecks</key>
+	<true/>
 	<key>NSHumanReadableCopyright</key>
 	<string>MIT License</string>
 </dict>
