@@ -308,7 +308,7 @@ struct SettingsView: View {
             TextField(config.cascade ? L("Exit server IP", "IP сервера выхода") : L("Server IP", "IP сервера"),
                       text: $config.vpsIP, prompt: Text("203.0.113.10"))
             hopNameField(L("Exit name (shown in the menu)", "Название выхода (для меню)"), key: exitNameKey,
-                         example: L("e.g. Amsterdam", "например, Амстердам"))
+                         example: L("e.g. Amsterdam", "например, Амстердам"), missing: exitNameMissingPrompt)
             TextField(L("SSH user", "Пользователь SSH"), text: $config.sshUser)
             TextField(L("SSH port", "Порт SSH"), text: $config.sshPort)
             HStack {
@@ -349,11 +349,18 @@ struct SettingsView: View {
         HopNames.exit(expected: config.effectiveEgress, country: config.expectedCountry)
     }
 
+    private var exitNameMissingPrompt: String {
+        config.exitMode == .country
+            ? L("enter the country code first", "сначала укажите код страны")
+            : L("enter the address first", "сначала укажите адрес")
+    }
+
     @ViewBuilder
-    private func hopNameField(_ title: String, key: String?, example: String) -> some View {
+    private func hopNameField(_ title: String, key: String?, example: String,
+                              missing: String = L("enter the address first", "сначала укажите адрес")) -> some View {
         TextField(title, text: Binding(get: { HopNames.name(in: hopNames, for: key) },
                                        set: { hopNames = HopNames.setting($0, for: key, in: hopNames) }),
-                  prompt: Text(key == nil ? L("enter the address first", "сначала укажите адрес") : example))
+                  prompt: Text(key == nil ? missing : example))
             .disabled(key == nil)
     }
 
@@ -382,7 +389,7 @@ struct SettingsView: View {
             hopNameField(L("Proxy name (shown in the menu)", "Название прокси (для меню)"), key: entryNameKey,
                          example: L("e.g. New York", "например, Нью-Йорк"))
             hopNameField(L("Exit name (shown in the menu)", "Название выхода (для меню)"), key: exitNameKey,
-                         example: L("e.g. New York", "например, Нью-Йорк"))
+                         example: L("e.g. New York", "например, Нью-Йорк"), missing: exitNameMissingPrompt)
             HStack {
                 Button(L("Check proxy", "Проверить прокси"), action: checkProxy)
                     .disabled(config.proxyHost.isEmpty || config.proxyPort.isEmpty || proxyCheck == .running)

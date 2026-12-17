@@ -1,59 +1,5 @@
 import SwiftUI
 
-/// User-facing names for the hops, set in Settings (display only).
-/// Each name belongs to the server address it was given for, so switching
-/// to another configuration never labels its hops with the old names.
-enum HopNames {
-    /// JSON object in UserDefaults: "entry <host>" or "exit <ip>" → name.
-    static let storeKey = "hopNamesByServer"
-    /// Global names from 0.23.0 and earlier. They were not tied to a server,
-    /// so they are dropped rather than guessed onto the current one.
-    static let legacyKeys = ["entryName", "exitName"]
-
-    static func entry(host: String) -> String? {
-        let h = host.trimmingCharacters(in: .whitespacesAndNewlines)
-        return h.isEmpty ? nil : "entry " + h
-    }
-
-    /// The pinned exit IP, or the country when any IP of it is accepted.
-    static func exit(expected: String, country: String) -> String? {
-        let e = expected.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !e.isEmpty, e != "any" { return "exit " + e }
-        let c = country.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
-        return c.isEmpty ? nil : "exit country " + c
-    }
-
-    /// Host part of the state's "entry=host:port".
-    static func host(ofEntry entry: String) -> String {
-        guard let i = entry.lastIndex(of: ":") else { return entry }
-        return String(entry[..<i])
-    }
-
-    static func decode(_ raw: String) -> [String: String] {
-        guard let data = raw.data(using: .utf8),
-              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: String] else { return [:] }
-        return obj
-    }
-
-    static func name(in raw: String, for key: String?) -> String {
-        key.flatMap { decode(raw)[$0] } ?? ""
-    }
-
-    /// The store with the name for key set, or removed when empty.
-    static func setting(_ name: String, for key: String?, in raw: String) -> String {
-        guard let key else { return raw }
-        var names = decode(raw)
-        let n = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        names[key] = n.isEmpty ? nil : name
-        guard let data = try? JSONSerialization.data(withJSONObject: names, options: [.sortedKeys]) else { return raw }
-        return String(decoding: data, as: UTF8.self)
-    }
-
-    static func dropLegacy() {
-        legacyKeys.forEach { UserDefaults.standard.removeObject(forKey: $0) }
-    }
-}
-
 struct MenuView: View {
     @EnvironmentObject var model: StatusModel
     @ObservedObject private var updater = Updater.shared
