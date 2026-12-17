@@ -39,8 +39,7 @@ struct SettingsView: View {
     @State private var saved = false
     @State private var confirmUninstall = false
     @State private var newNet = ""
-    @AppStorage(HopNames.entryKey) private var entryName = ""
-    @AppStorage(HopNames.exitKey) private var exitName = ""
+    @AppStorage(HopNames.storeKey) private var hopNames = ""
     @AppStorage("showFlag") private var showFlag = true
     @AppStorage("keepAwake") private var keepAwake = false
 
@@ -308,8 +307,8 @@ struct SettingsView: View {
         Section {
             TextField(config.cascade ? L("Exit server IP", "IP сервера выхода") : L("Server IP", "IP сервера"),
                       text: $config.vpsIP, prompt: Text("203.0.113.10"))
-            TextField(L("Exit name (shown in the menu)", "Название выхода (для меню)"), text: $exitName,
-                      prompt: Text(L("e.g. Amsterdam", "например, Амстердам")))
+            hopNameField(L("Exit name (shown in the menu)", "Название выхода (для меню)"), key: exitNameKey,
+                         example: L("e.g. Amsterdam", "например, Амстердам"), missing: exitNameMissingPrompt)
             TextField(L("SSH user", "Пользователь SSH"), text: $config.sshUser)
             TextField(L("SSH port", "Порт SSH"), text: $config.sshPort)
             HStack {
@@ -321,8 +320,8 @@ struct SettingsView: View {
                 TextField(L("Relay IP", "IP сервера входа"), text: $config.jumpHost, prompt: Text("198.51.100.7"))
                 TextField(L("Relay user", "Пользователь на входе"), text: $config.jumpUser, prompt: Text(config.sshUser))
                 TextField(L("Relay port", "Порт входа"), text: $config.jumpPort)
-                TextField(L("Entry name (shown in the menu)", "Название входа (для меню)"), text: $entryName,
-                          prompt: Text(L("e.g. Warsaw", "например, Варшава")))
+                hopNameField(L("Entry name (shown in the menu)", "Название входа (для меню)"), key: entryNameKey,
+                             example: L("e.g. Warsaw", "например, Варшава"))
             }
             HStack {
                 Button(L("Check SSH", "Проверить SSH"), action: checkSSH)
@@ -338,6 +337,31 @@ struct SettingsView: View {
                 : L("Use the IP address, not a name: DNS is blocked while protected. The server key must already be in known_hosts. If the check says it is not, run ssh user@IP once in Terminal.",
                     "Укажите IP, а не имя: в защищённом режиме DNS заблокирован. Ключ сервера должен уже быть в known_hosts. Если проверка скажет, что его нет, один раз выполните ssh пользователь@IP в Терминале."))
         }
+    }
+
+    /// Hop names belong to the address they describe: the proxy or relay for
+    /// the entry, the pinned exit IP (or country) for the exit.
+    private var entryNameKey: String? {
+        HopNames.entry(host: config.isProxy ? config.proxyHost : config.cascade ? config.jumpHost : "")
+    }
+
+    private var exitNameKey: String? {
+        HopNames.exit(expected: config.effectiveEgress, country: config.expectedCountry)
+    }
+
+    private var exitNameMissingPrompt: String {
+        config.exitMode == .country
+            ? L("enter the country code first", "сначала укажите код страны")
+            : L("enter the address first", "сначала укажите адрес")
+    }
+
+    @ViewBuilder
+    private func hopNameField(_ title: String, key: String?, example: String,
+                              missing: String = L("enter the address first", "сначала укажите адрес")) -> some View {
+        TextField(title, text: Binding(get: { HopNames.name(in: hopNames, for: key) },
+                                       set: { hopNames = HopNames.setting($0, for: key, in: hopNames) }),
+                  prompt: Text(key == nil ? missing : example))
+            .disabled(key == nil)
     }
 
     private var upstreamSection: some View {
@@ -362,6 +386,10 @@ struct SettingsView: View {
         Section {
             TextField(L("Proxy IP", "IP прокси"), text: $config.proxyHost, prompt: Text("198.51.100.20"))
             TextField(L("Proxy port", "Порт прокси"), text: $config.proxyPort, prompt: Text("8080"))
+            hopNameField(L("Proxy name (shown in the menu)", "Название прокси (для меню)"), key: entryNameKey,
+                         example: L("e.g. New York", "например, Нью-Йорк"))
+            hopNameField(L("Exit name (shown in the menu)", "Название выхода (для меню)"), key: exitNameKey,
+                         example: L("e.g. New York", "например, Нью-Йорк"), missing: exitNameMissingPrompt)
             HStack {
                 Button(L("Check proxy", "Проверить прокси"), action: checkProxy)
                     .disabled(config.proxyHost.isEmpty || config.proxyPort.isEmpty || proxyCheck == .running)

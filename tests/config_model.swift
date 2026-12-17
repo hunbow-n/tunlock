@@ -158,6 +158,30 @@ enum ConfigModelTests {
         check("apply steps: a proxy waits for its port, then the TUN interface",
               statuses(["updated": "101", "pf_enabled": "1", "pf_rules": "5", "pf_reachable": "1", "upstream": "proxy", "entry_up": "up"], progress)
                 == "done done done current pending")
+        var hops = HopNames.setting("Warsaw", for: HopNames.entry(host: "198.51.100.7"), in: "")
+        hops = HopNames.setting("Amsterdam", for: HopNames.exit(expected: "203.0.113.10", country: "NL"), in: hops)
+        check("hop names: cascade names do not bleed into another proxy config",
+              HopNames.name(in: hops, for: HopNames.entry(host: "198.51.100.20")).isEmpty
+                && HopNames.name(in: hops, for: HopNames.exit(expected: "198.51.100.20", country: "US")).isEmpty)
+        hops = HopNames.setting("Proxy NY", for: HopNames.entry(host: "198.51.100.20"), in: hops)
+        hops = HopNames.setting("Exit NY", for: HopNames.exit(expected: "198.51.100.20", country: "US"), in: hops)
+        check("hop names: entry and exit with the same IP stay distinct and previous config returns",
+              HopNames.name(in: hops, for: HopNames.entry(host: HopNames.host(ofEntry: "198.51.100.20:8080"))) == "Proxy NY"
+                && HopNames.name(in: hops, for: HopNames.exit(expected: "198.51.100.20", country: "US")) == "Exit NY"
+                && HopNames.name(in: hops, for: HopNames.entry(host: HopNames.host(ofEntry: "198.51.100.7:22"))) == "Warsaw"
+                && HopNames.name(in: hops, for: HopNames.exit(expected: "203.0.113.10", country: "")) == "Amsterdam")
+        hops = HopNames.setting("Netherlands", for: HopNames.exit(expected: "any", country: "nl"), in: hops)
+        check("hop names: country key is case-insensitive and empty country yields nil",
+              HopNames.name(in: hops, for: HopNames.exit(expected: "any", country: "NL")) == "Netherlands"
+                && HopNames.exit(expected: "any", country: "") == nil
+                && HopNames.entry(host: "  ") == nil)
+        let beforeNil = hops
+        hops = HopNames.setting("Ignored", for: nil, in: hops)
+        check("hop names: missing key leaves store unchanged", hops == beforeNil)
+        hops = HopNames.setting("   ", for: HopNames.entry(host: "198.51.100.7"), in: hops)
+        check("hop names: blank name removes the entry",
+              HopNames.name(in: hops, for: HopNames.entry(host: "198.51.100.7")).isEmpty
+                && HopNames.decode("not json").isEmpty)
         do { try testTerminalIntegration() }
         catch { check("terminal integration: \(error)", false) }
         exit(failures == 0 ? 0 : 1)

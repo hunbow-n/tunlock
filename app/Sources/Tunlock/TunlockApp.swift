@@ -33,6 +33,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // First launch, an agent's draft waiting, or an updated app with an older
         // service (Settings offers to update it): open the settings once the model exists.
         Updater.shared.start()
+        HopNames.dropLegacy()
         let model = StatusModel.shared
         if !model.installed || model.draftID != nil || model.needsUpdate { Windows.shared.showSettings() }
         if Notifier.enabled { Notifier.requestPermission() }

@@ -1,16 +1,18 @@
 import SwiftUI
 
-/// User-facing names for the hops, set in Settings (display only).
-enum HopNames {
-    static let entryKey = "entryName"
-    static let exitKey = "exitName"
-}
-
 struct MenuView: View {
     @EnvironmentObject var model: StatusModel
     @ObservedObject private var updater = Updater.shared
-    @AppStorage(HopNames.entryKey) private var entryName = ""
-    @AppStorage(HopNames.exitKey) private var exitName = ""
+    @AppStorage(HopNames.storeKey) private var hopNames = ""
+
+    private var entryName: String {
+        HopNames.name(in: hopNames, for: HopNames.entry(host: HopNames.host(ofEntry: model.state["entry"] ?? "")))
+    }
+
+    private var exitName: String {
+        HopNames.name(in: hopNames, for: HopNames.exit(expected: model.state["expected"] ?? "",
+                                                       country: model.state["expected_country"] ?? ""))
+    }
 
     /// Height of everything above the footer, measured as laid out.
     @State private var bodyHeight: CGFloat = 0
