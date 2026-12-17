@@ -32,10 +32,13 @@ enum Snapshot {
         app.setActivationPolicy(.prohibited)
         let out = CommandLine.arguments[1]
         let proxy = ProcessInfo.processInfo.environment["SNAPSHOT_PROXY"] != nil
-        UserDefaults.standard.set(proxy ? "" : (isRussian ? "Варшава" : "Warsaw"), forKey: HopNames.entryKey)
-        UserDefaults.standard.set(proxy ? (isRussian ? "Нью-Йорк" : "New York") : (isRussian ? "Амстердам" : "Amsterdam"),
-                                  forKey: HopNames.exitKey)
         StatusModel.shared.refresh()
+        let s = StatusModel.shared.state
+        var names = HopNames.setting(proxy ? "" : (isRussian ? "Варшава" : "Warsaw"),
+                                     for: HopNames.entry(host: HopNames.host(ofEntry: s["entry"] ?? "")), in: "")
+        names = HopNames.setting(proxy ? (isRussian ? "Нью-Йорк" : "New York") : (isRussian ? "Амстердам" : "Amsterdam"),
+                                 for: HopNames.exit(expected: s["expected"] ?? "", country: s["expected_country"] ?? ""), in: names)
+        UserDefaults.standard.set(names, forKey: HopNames.storeKey)
         RunLoop.main.run(until: Date().addingTimeInterval(1.1))
         StatusModel.shared.refresh()
         snapshot(MenuView().background(Color(nsColor: .windowBackgroundColor))
