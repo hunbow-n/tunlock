@@ -831,6 +831,53 @@ expect_eq "routes: an unknown kernel source is never a reason to change" \
   "$([[ -e $STUB/route.log ]] && cat "$STUB/route.log")" ""
 rm -rf "$STUB"
 
+# #139: the probe address of the local network is the router itself, and the
+# kernel answers for it with an ARP entry whose gateway is a MAC address.
+guard_setup
+sed -i '' 's|^BYPASS_NETS=.*|BYPASS_NETS="192.168.1.0/24"|' "$STUB/conf"
+echo "utun6 10.20.0.1" > "$STUB/kernel_route"; echo "en0 aa:bb:cc:dd:ee:ff" > "$STUB/probe_route"
+gt 4
+expect_eq "routes: an exception whose probe is the router is added once" \
+  "$(cat "$STUB/route.log") | $(grep -c 'exception: 192.168.1.0/24' "$STUB/guard.log")" \
+  "add 192.168.1.0/24 192.168.1.1 -ifp en0 -ifa 192.168.1.45 | 1"
+rm -rf "$STUB"
+guard_setup
+sed -i '' 's|^BYPASS_NETS=.*|BYPASS_NETS="192.168.1.0/24"|' "$STUB/conf"
+echo "192.168.1.0/24 192.168.9.1 en0 192.168.1.208" > "$STUB/run/routes"
+echo "en0 192.168.9.1" > "$STUB/kernel_route"; echo "en0 aa:bb:cc:dd:ee:ff" > "$STUB/probe_route"
+gt 4
+expect_eq "routes: a new gateway moves an exception whose probe is the router once" \
+  "$(tr '\n' ';' < "$STUB/route.log") | $(grep -c 'exception: 192.168.1.0/24 via 192.168.1.1' "$STUB/guard.log")" \
+  "delete 192.168.1.0/24 192.168.9.1;add 192.168.1.0/24 192.168.1.1 -ifp en0 -ifa 192.168.1.45; | 1"
+rm -rf "$STUB"
+guard_setup; sed -i '' '/^BYPASS_NETS/d' "$STUB/conf"; echo 'BYPASS_DNS="corp.example=192.168.1.1"' >> "$STUB/conf"
+echo "utun6 10.20.0.1" > "$STUB/kernel_route"; echo "en0 aa:bb:cc:dd:ee:ff" > "$STUB/probe_route"
+gt 3
+expect_eq "routes: a DNS server that is the router on the link needs no route" \
+  "$([[ -e $STUB/route.log ]] && cat "$STUB/route.log") | $(grep -c 'exception' "$STUB/guard.log")" " | 0"
+rm -rf "$STUB"
+guard_setup
+sed -i '' 's|^BYPASS_NETS=.*|BYPASS_NETS="192.168.1.0/24"|' "$STUB/conf"
+echo "utun6 10.20.0.1" > "$STUB/kernel_route"; echo "en0 0:1:2:3:4:5" > "$STUB/probe_route"
+gt 3
+expect_eq "routes: a MAC with one-digit octets also counts as the router" \
+  "$(grep -c '^add' "$STUB/route.log") $(grep -c '^delete' "$STUB/route.log")" "1 0"
+rm -rf "$STUB"
+guard_setup
+sed -i '' 's|^BYPASS_NETS=.*|BYPASS_NETS="192.168.1.0/24"|' "$STUB/conf"
+echo "utun6 10.20.0.1" > "$STUB/kernel_route"; echo "en0 aa:bb:cc:dd:ee:ff" > "$STUB/probe_route"
+touch "$STUB/route_add_fail"
+gt 2
+expect_eq "routes: a failed add is reported even when the probe is the router" \
+  "$(st warning)" "192.168.1.0/24 routes via utun6, not en0 (a route tunlock did not create may be in the way)"
+rm -rf "$STUB"
+guard_setup
+echo "en0" > "$STUB/kernel_route"; echo "192.168.1.45" > "$STUB/route_source"
+gt 3
+expect_eq "routes: a route without a gateway does not take the source for one" \
+  "$([[ -e $STUB/route.log ]] && cat "$STUB/route.log")" ""
+rm -rf "$STUB"
+
 # ---- protect/direct: success only when the guard answers this very request
 # fake_guard mode phase pf_enabled [error] [answer=1]: a background responder
 # that echoes the request id, like the real guard; answer=0 never answers.
