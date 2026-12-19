@@ -683,10 +683,24 @@ pf_release() {
 
 # ---------------------------------------------------------------- exceptions
 
+# Network address of an IPv4 CIDR (for /32, the host itself). Probed with
+# `route -n -v get -host` so the kernel does longest-prefix match without
+# hitting a neighbour's ARP entry (such as the router at .1, #139) or a local
+# lo0 route, and without `route get`'s classful netmask guess on .0 addresses.
 net_probe_ip() {
-  local base=${1%/*}
-  [[ $1 == */32 ]] && { echo "$base"; return; }
-  echo "${base%.*}.$(( ${base##*.} + 1 ))"
+  local base=${1%/*} prefix=${1#*/} a b c d ip mask net
+  [[ $prefix == 32 ]] && { echo "$base"; return; }
+  IFS=. read -r a b c d <<< "$base"
+  ip=$(( (10#$a << 24) | (10#$b << 16) | (10#$c << 8) | 10#$d ))
+  if (( prefix == 0 )); then
+    net=0
+  else
+    mask=$(( 0xffffffff ^ ((1 << (32 - prefix)) - 1) ))
+    net=$(( ip & mask ))
+  fi
+  printf '%d.%d.%d.%d\n' \
+    $(( (net >> 24) & 255 )) $(( (net >> 16) & 255 )) \
+    $(( (net >> 8) & 255 )) $(( net & 255 ))
 }
 
 route_op() { # add|delete net gateway [modifiers]; a /32 is a host route
@@ -707,11 +721,12 @@ bypass_targets() {
   for item in ${DNS_SERVERS[@]+"${DNS_SERVERS[@]}"}; do echo "$item/32"; done
 }
 
-# "interface gateway source" of a route. The last sockaddr in the reply is
-# the interface address when IFA is present; the socket request printed
-# before the reply is ignored. Arguments go to route get: an address gives
-# the route traffic takes (possibly a host route cloned from ours), -net or
-# -host the route for exactly that destination.
+# "interface|gateway|source" of a route; a missing field stays empty so an
+# absent gateway (ARP or directly connected link# route) never shifts source
+# into gateway (#139). The last sockaddr in the reply is the interface address
+# when IFA is present; the socket request printed before the reply is ignored.
+# Arguments go to route get: -host <addr> does longest-prefix match for that
+# address, -net <cidr> looks up an exact network route.
 route_info() {
   route -n -v get "$@" 2>/dev/null | awk '
     $1 == "interface:" { iface = $2 }
@@ -719,7 +734,7 @@ route_info() {
     $1 == "sockaddrs:" && $0 ~ /[<,]IFA>/ {
       if (getline > 0) source = $NF
     }
-    END { print iface, gateway, source }
+    END { print iface "|" gateway "|" source }
   '
 }
 
@@ -740,7 +755,7 @@ sync_bypass_routes() {
     [[ $keep != *" $net "* ]] || continue
     keep="$keep $net "
     [[ -n $phys && $gw =~ ^[0-9.]+$ && $src =~ ^[0-9.]+$ ]] || continue
-    read -r cur_if cur_gw _ <<< "$(route_info "$(net_probe_ip "$net")")"
+    IFS='|' read -r cur_if cur_gw _ <<< "$(route_info -host "$(net_probe_ip "$net")")"
     rec=$(awk -v n="$net" '$1 == n { print $2; exit }' "$RUN_DIR/routes")
     if [[ $cur_if == "$phys" && ( -z $cur_gw || $cur_gw == "$gw" || $cur_gw == link#* ) ]]; then
       # A recorded source can disagree with the kernel even on the same
@@ -749,8 +764,8 @@ sync_bypass_routes() {
       # from it, which keeps its own source, and would ask for a change on
       # every tick. An unknown source is never a reason to change.
       [[ -n $rec && $cur_gw == "$rec" ]] || continue
-      if [[ $net == */32 ]]; then read -r _ _ cur_src <<< "$(route_info -host "${net%/32}")"
-      else read -r _ _ cur_src <<< "$(route_info -net "$net")"
+      if [[ $net == */32 ]]; then IFS='|' read -r _ _ cur_src <<< "$(route_info -host "${net%/32}")"
+      else IFS='|' read -r _ _ cur_src <<< "$(route_info -net "$net")"
       fi
       [[ -n $cur_src && $cur_src != "$src" ]] || continue
       if route_op change "$net" "$gw" -ifp "$phys" -ifa "$src" >/dev/null 2>&1; then
@@ -773,7 +788,7 @@ sync_bypass_routes() {
       echo "$net $gw $phys $src" >> "$RUN_DIR/routes"
       log "exception: $net via $gw ($phys, $src)"
     fi
-    read -r cur_if _ <<< "$(route_info "$(net_probe_ip "$net")")"
+    IFS='|' read -r cur_if _ <<< "$(route_info -host "$(net_probe_ip "$net")")"
     [[ $cur_if == "$phys" ]] || G_WARNING="$net routes via ${cur_if:-nothing}, not $phys (a route tunlock did not create may be in the way)"
   done
   while read -r net rec _; do

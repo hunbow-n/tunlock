@@ -1,14 +1,31 @@
 #!/bin/bash
 # One kernel route for every exception address: $STUB/kernel_route "iface gw".
-# Its source address: $STUB/route_source for the exact route (get -net/-host),
-# $STUB/probe_route_source (if set) for an address inside it, as when the
-# address follows a host route cloned before the source changed.
+# Its source address: $STUB/route_source for the exact network route (get -net),
+# $STUB/probe_route_source (if set) for an address lookup (get [-host] <ip>), as
+# when the address follows a host route cloned before the source changed.
+# $STUB/arp_route ("ip iface [source]"), if set, answers for that exact host
+# address with a macOS ARP reply (LLINFO, no gateway: line, IFA source).
+# $STUB/route_add_fail makes route add fail and leaves the kernel route as it was.
 if [[ $2 == -v && $3 == get ]]; then
+  target=$4
+  [[ $4 == -host ]] && target=$5
+  if [[ $4 != -net && -s $STUB/arp_route ]]; then
+    read -r arp_ip arp_if arp_src < "$STUB/arp_route"
+    if [[ $target == "$arp_ip" ]]; then
+      echo "  interface: $arp_if"
+      echo "      flags: <UP,HOST,DONE,LLINFO,WASCLONED,IFSCOPE,IFREF,ROUTER>"
+      if [[ -n $arp_src ]]; then
+        echo "sockaddrs: <DST,GATEWAY,IFP,IFA>"
+        echo " $arp_ip index: 14 d4.53.2a.b2.ec.54 index: 14 $arp_if:aa.bb.cc.dd.ee.ff $arp_src"
+      fi
+      exit 0
+    fi
+  fi
   read -r i g < "$STUB/kernel_route"
   echo "  interface: $i"
   [[ -z $g ]] || echo "    gateway: $g"
   src=$STUB/route_source
-  [[ $4 == -net || $4 == -host || ! -e $STUB/probe_route_source ]] || src=$STUB/probe_route_source
+  [[ $4 == -net || ! -e $STUB/probe_route_source ]] || src=$STUB/probe_route_source
   if [[ -s $src ]]; then
     echo "sockaddrs: <DST,GATEWAY,NETMASK,IFP,IFA>"
     echo " 192.168.0.0 $g 255.255.255.0 index: 14 $i:aa.bb.cc.dd.ee.ff $(cat "$src")"
@@ -18,6 +35,7 @@ fi
 case $2 in
   get) read -r i g < "$STUB/kernel_route"; echo "  interface: $i"; [[ -z $g ]] || echo "    gateway: $g" ;;
   change) echo "${9}" > "$STUB/route_source"; echo "change $4 $5 ${*:6}" >> "$STUB/route.log" ;;
-  add) echo "en0 $5" > "$STUB/kernel_route"; echo "${9}" > "$STUB/route_source"; echo "add $4 $5 ${*:6}" >> "$STUB/route.log" ;;
+  add) [[ -e $STUB/route_add_fail ]] && { echo "add-failed $4 $5" >> "$STUB/route.log"; exit 1; }
+    echo "en0 $5" > "$STUB/kernel_route"; echo "${9}" > "$STUB/route_source"; echo "add $4 $5 ${*:6}" >> "$STUB/route.log" ;;
   delete) echo "delete $4 $5" >> "$STUB/route.log" ;;
 esac
