@@ -82,5 +82,5 @@ if [[ -n $USER_NAME && $USER_NAME != root ]]; then
 fi
 rm -rf "$PREFIX/libexec/tunlock" "$DB_DIR" "$RUN_DIR" "$SUDOERS" "$SUDOERS-confirm-off"
 [[ -L $PREFIX/bin/tunlock ]] && rm -f "$PREFIX/bin/tunlock"
-(( PURGE )) && rm -f "$PREFIX/etc/tunlock.conf"
+(( PURGE )) && rm -f "$PREFIX/etc/tunlock.conf" "$PREFIX/etc/tunlock-proxy.json"
 echo "tunlock removed. Direct internet is allowed."

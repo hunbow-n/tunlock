@@ -26,6 +26,8 @@ msgs = [
     {"jsonrpc": "2.0", "id": 10, "method": "tools/call", "params": {"name": "validate_config",
      "arguments": {"config": good + "PROBE_URL=https://1.0.0.1/cdn-cgi/trace\n"}}},
     {"jsonrpc": "2.0", "id": 11, "method": "tools/call", "params": {"name": "detect", "arguments": {}}},
+    {"jsonrpc": "2.0", "id": 12, "method": "tools/call", "params": {"name": "validate_config",
+     "arguments": {"config": good + "TUN_ENGINE=sing-box\nSINGBOX_OUTBOUND=/tmp/evil.json\n"}}},
 ]
 out = subprocess.run([binary, "--mcp"], input="".join(json.dumps(m) + "\n" for m in msgs),
                      capture_output=True, text=True, timeout=60).stdout
@@ -40,7 +42,7 @@ def is_error(i): return replies[i]["result"]["isError"]
 
 init = replies.get(1, {}).get("result", {})
 check("initialize answers with tools and instructions", "tools" in init.get("capabilities", {}) and "never ask for the proxy's login" in init.get("instructions", ""))
-check("a notification gets no reply", len(replies) == 11)
+check("a notification gets no reply", len(replies) == 12)
 names = {t["name"] for t in replies[2]["result"]["tools"]}
 check("tools: exactly the safe set", names == {"status", "detect", "check_ssh", "check_proxy", "check_exit", "validate_config", "propose_config"})
 check("no tool can apply, switch or uninstall", not names & {"apply_config", "on", "off", "protect", "direct", "uninstall"})
@@ -55,5 +57,6 @@ check("an agent cannot change advanced settings like PROBE_URL", is_error(10) an
 d = json.loads(text(11))
 check("detect sends no exit IPs and no raw config", "exit_via_default_route" not in d and "installed_config" not in d
       and all("exit_ip" not in t for t in d["tun_interfaces"]))
+check("an agent cannot set SINGBOX_OUTBOUND", is_error(12) and "SINGBOX_OUTBOUND" in text(12))
 sys.exit(1 if fails else 0)
 PY

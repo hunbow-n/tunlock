@@ -4,6 +4,11 @@ import Foundation
 enum Paths {
     static let cli = "/usr/local/libexec/tunlock/tunlock"
     static let config = ProcessInfo.processInfo.environment["TUNLOCK_UI_CONFIG"] ?? "/usr/local/etc/tunlock.conf"
+    /// Root-only (mode 600) sing-box outbound managed by Tunlock's UI (#76).
+    /// Separate from tunlock-outbound.json so manual outbounds are never touched.
+    static let managedOutbound = "/usr/local/etc/tunlock-proxy.json"
+    /// Non-secret summary of managedOutbound (mode 644, written by install.sh).
+    static let outboundMeta = ProcessInfo.processInfo.environment["TUNLOCK_UI_OUTBOUND_META"] ?? "/var/db/tunlock/outbound-meta"
     // Overridable only for UI snapshots (tools/snapshot.swift).
     static let state = ProcessInfo.processInfo.environment["TUNLOCK_UI_STATE"] ?? "/var/run/tunlock/state"
     /// Written by install.sh --verify while it checks the exit (#22).
@@ -285,6 +290,165 @@ struct DNSRule: Equatable, Identifiable {
     static func == (a: DNSRule, b: DNSRule) -> Bool { a.domain == b.domain && a.server == b.server }
 }
 
+/// Proxy protocol supported by the built-in sing-box proxy form (#76, #88).
+enum ProxyProtocol: String, CaseIterable, Identifiable {
+    case socks5 = "socks"
+    case http = "http"
+
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .socks5: return "SOCKS5"
+        case .http: return "HTTP (CONNECT)"
+        }
+    }
+}
+
+/// How the built-in sing-box gets its proxy outbound in proxy mode.
+enum ProxyOutboundSource: String, CaseIterable, Identifiable {
+    case managed, manual
+
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .managed: return L("Configure in Tunlock (SOCKS5 / HTTP)", "Настроить в Tunlock (SOCKS5 / HTTP)")
+        case .manual: return L("Manual outbound file (SINGBOX_OUTBOUND)", "Ручной файл outbound (SINGBOX_OUTBOUND)")
+        }
+    }
+}
+
+/// Non-secret metadata of the installed managed outbound (/var/db/tunlock/outbound-meta).
+/// Never stores username or password.
+struct OutboundMeta: Equatable {
+    var kind: ProxyProtocol = .socks5
+    var tls = false
+    var serverName = ""
+    var hasAuth = false
+
+    static func parse(_ text: String) -> OutboundMeta? {
+        let v = parseKeyValues(text)
+        guard let rawType = v["type"], let kind = ProxyProtocol(rawValue: rawType) else { return nil }
+        return OutboundMeta(
+            kind: kind,
+            tls: v["tls"] == "1",
+            serverName: v["server_name"] ?? "",
+            hasAuth: v["auth"] == "1"
+        )
+    }
+
+    static func load(from path: String = Paths.outboundMeta) -> OutboundMeta? {
+        guard let text = try? String(contentsOfFile: path, encoding: .utf8) else { return nil }
+        return parse(text)
+    }
+}
+
+/// How install.sh should handle the managed proxy outbound file.
+enum OutboundInstallPlan: Equatable {
+    case none
+    case writeJSON(Data)
+    case updateNonSecret(kind: ProxyProtocol, tls: Bool, serverName: String)
+}
+
+/// UI form state for the built-in sing-box SOCKS5 / HTTP proxy (#76, #88).
+/// Credentials live only in memory until written to a mode-600 file for install.sh.
+struct ManagedProxyForm: Equatable {
+    var kind: ProxyProtocol = .socks5
+    var tls = false
+    var tlsServerName = ""
+    var useAuth = true
+    var username = ""
+    var password = ""
+    var hasSavedOutbound = false
+    var hasSavedAuth = false
+
+    static func fromInstalled(meta: OutboundMeta? = OutboundMeta.load(),
+                              managedFileExists: Bool = FileManager.default.fileExists(atPath: Paths.managedOutbound)) -> ManagedProxyForm {
+        var f = ManagedProxyForm()
+        if let meta {
+            f.kind = meta.kind
+            f.tls = meta.kind == .http && meta.tls
+            f.tlsServerName = meta.serverName
+            f.useAuth = meta.hasAuth
+            f.hasSavedOutbound = managedFileExists
+            f.hasSavedAuth = meta.hasAuth
+        } else if managedFileExists {
+            f.hasSavedOutbound = true
+            f.hasSavedAuth = true
+        }
+        return f
+    }
+
+    var transportLabel: String {
+        switch kind {
+        case .socks5:
+            return L("SOCKS5 (unencrypted transport to proxy)", "SOCKS5 (без шифрования до прокси)")
+        case .http where tls:
+            let sni = clean(tlsServerName)
+            return sni.isEmpty
+                ? L("HTTPS proxy (TLS to proxy, certificate verified)", "HTTPS-прокси (TLS до прокси, сертификат проверяется)")
+                : L("HTTPS proxy (TLS to proxy, SNI: \(sni), certificate verified)", "HTTPS-прокси (TLS до прокси, SNI: \(sni), сертификат проверяется)")
+        case .http:
+            return L("HTTP CONNECT (unencrypted transport to proxy)", "HTTP CONNECT (без шифрования до прокси)")
+        }
+    }
+
+    func validationError() -> String? {
+        if kind == .http, tls {
+            let sni = clean(tlsServerName)
+            if !sni.isEmpty, sni.range(of: #"^[A-Za-z0-9._-]+$"#, options: .regularExpression) == nil {
+                return L("TLS server name must be a plain hostname without spaces",
+                         "Имя сервера TLS должно быть обычным доменным именем без пробелов")
+            }
+        }
+        if useAuth {
+            let userEmpty = username.isEmpty
+            let passEmpty = password.isEmpty
+            if hasSavedOutbound, hasSavedAuth {
+                if userEmpty != passEmpty {
+                    return L("Enter both login and password to replace the saved credentials, or leave both empty to keep them",
+                             "Чтобы заменить сохранённые данные, укажите и логин, и пароль, или оставьте оба поля пустыми")
+                }
+            } else if userEmpty || passEmpty {
+                return L("Enter the proxy login and password, or turn off authentication",
+                         "Укажите логин и пароль прокси или отключите авторизацию")
+            }
+        }
+        return nil
+    }
+
+    func renderJSON(host: String, port: Int) -> Data? {
+        var obj: [String: Any] = [
+            "type": kind.rawValue,
+            "tag": "proxy",
+            "server": clean(host),
+            "server_port": port,
+        ]
+        if kind == .socks5 {
+            obj["version"] = "5"
+        } else if tls {
+            var tlsObj: [String: Any] = ["enabled": true, "insecure": false]
+            let sni = clean(tlsServerName)
+            if !sni.isEmpty { tlsObj["server_name"] = sni }
+            obj["tls"] = tlsObj
+        }
+        if useAuth, !username.isEmpty || !password.isEmpty {
+            obj["username"] = username
+            obj["password"] = password
+        }
+        return try? JSONSerialization.data(withJSONObject: obj, options: [.prettyPrinted, .sortedKeys])
+    }
+
+    func installPlan(host: String, port: String) -> OutboundInstallPlan {
+        guard let portNum = Int(clean(port)), (1...65535).contains(portNum) else { return .none }
+        if useAuth, username.isEmpty, password.isEmpty, hasSavedOutbound, hasSavedAuth {
+            let useTLS = kind == .http && tls
+            return .updateNonSecret(kind: kind, tls: useTLS, serverName: useTLS ? clean(tlsServerName) : "")
+        }
+        guard let data = renderJSON(host: host, port: portNum) else { return .none }
+        return .writeJSON(data)
+    }
+}
+
 /// The subset of tunlock.conf the app edits. Unknown lines are not kept:
 /// the file is fully owned by this form once saved from the app.
 struct TunConfig: Equatable {
@@ -315,9 +479,23 @@ struct TunConfig: Equatable {
     var tunService = ""
     /// Tunlock runs its bundled sing-box (TUN_ENGINE=sing-box) instead of a TUN app.
     var builtinTun = false
-    /// TUN_ENGINE and TUN_SERVICE lines: the built-in TUN controls no VPN service.
+    /// Root-only JSON outbound for the built-in sing-box (managed or manual).
+    var singboxOutbound = ""
+    /// True when the config uses a manual SINGBOX_OUTBOUND path (not Tunlock's managed file).
+    var usesManualOutbound: Bool {
+        let ob = clean(singboxOutbound)
+        return !ob.isEmpty && ob != Paths.managedOutbound
+    }
+    /// TUN_ENGINE, TUN_SERVICE and SINGBOX_OUTBOUND lines.
     private var tunLines: [String] {
-        builtinTun ? ["TUN_ENGINE=sing-box", "TUN_SERVICE=\"\""] : ["TUN_SERVICE=\"\(tunService)\""]
+        guard builtinTun else { return ["TUN_SERVICE=\"\(tunService)\""] }
+        var lines = ["TUN_ENGINE=sing-box", "TUN_SERVICE=\"\""]
+        let ob = clean(singboxOutbound)
+        // Never carry the managed proxy outbound over into SSH mode.
+        if !ob.isEmpty, isProxy || ob != Paths.managedOutbound {
+            lines.append("SINGBOX_OUTBOUND=\"\(ob)\"")
+        }
+        return lines
     }
 
     var forwardString: String {
@@ -363,7 +541,7 @@ struct TunConfig: Equatable {
 
     static let modeledKeys: Set<String> = [
         "UPSTREAM", "PROXY_HOST", "PROXY_PORT", "VPS_IP", "SSH_USER", "SSH_PORT", "SSH_IDENTITY", "SSH_FORWARD",
-        "JUMP_HOST", "JUMP_USER", "JUMP_PORT", "BYPASS_NETS", "BYPASS_DNS", "TUN_ADDR", "TUN_MASK", "TUN_SERVICE", "TUN_ENGINE",
+        "JUMP_HOST", "JUMP_USER", "JUMP_PORT", "BYPASS_NETS", "BYPASS_DNS", "TUN_ADDR", "TUN_MASK", "TUN_SERVICE", "TUN_ENGINE", "SINGBOX_OUTBOUND",
         "EXPECTED_EGRESS", "EXPECTED_COUNTRY", "PROBE_INTERVAL",
     ]
 
@@ -500,6 +678,7 @@ struct TunConfig: Equatable {
         c.jumpPort = values["JUMP_PORT"] ?? "22"
         c.tunService = values["TUN_SERVICE"] ?? ""
         c.builtinTun = values["TUN_ENGINE"] == "sing-box"
+        c.singboxOutbound = values["SINGBOX_OUTBOUND"] ?? ""
         c.upstream = values["UPSTREAM"] == "proxy" ? "proxy" : "ssh"
         c.proxyHost = values["PROXY_HOST"] ?? ""
         c.proxyPort = values["PROXY_PORT"] ?? ""

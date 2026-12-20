@@ -44,6 +44,7 @@ struct MenuView: View {
         return VStack(alignment: .leading, spacing: 12) {
             header(v)
             if model.mode == "protected", model.exitIsForeign { foreignExitCard }
+            if model.mode == "protected", model.reason == "proxy_auth" { proxyAuthCard }
             if v == .notSetUp {
                 Button {
                     Windows.shared.showSettings()
@@ -141,6 +142,24 @@ struct MenuView: View {
                     Text(L("Only if you changed the server or proxy yourself. If not, someone else's exit is in the way: keep the internet closed.",
                            "Только если вы сами сменили сервер или прокси. Если нет, на пути чужой выход: оставьте интернет закрытым."))
                 }
+        }
+        .padding(Shape.cardPadding)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Shape.card().fill(Color.orange.opacity(0.12)))
+    }
+
+    /// The proxy rejected credentials: offer a direct jump to the form (#76).
+    private var proxyAuthCard: some View {
+        HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(L("Proxy authentication failed", "Ошибка входа на прокси")).font(.callout.weight(.medium))
+                Text(L("Open Settings to update the proxy login or password and apply again.",
+                       "Откройте настройки, исправьте логин или пароль прокси и примените снова."))
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 4)
+            Button(L("Fix…", "Исправить…")) { Windows.shared.showSettings(tab: .connection) }
+                .disabled(model.busy != nil)
         }
         .padding(Shape.cardPadding)
         .frame(maxWidth: .infinity, alignment: .leading)
