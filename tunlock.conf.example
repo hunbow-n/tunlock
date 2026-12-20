@@ -48,9 +48,12 @@ SSH_FORWARD="-D 127.0.0.1:1080"
 #                        name its VPN service in TUN_SERVICE to start/stop it
 #   TUN_ENGINE=sing-box  the sing-box that ships with Tunlock: no other app.
 #                        With SSH_FORWARD="-D ..." it needs nothing else (the
-#                        JUMP_HOST cascade works as before). For a proxy or a
-#                        Shadowsocks/VLESS server, put its sing-box outbound,
-#                        tagged "proxy", in a root-only file (mode 600):
+#                        JUMP_HOST cascade works as before). For a SOCKS5 or
+#                        HTTP proxy, Tunlock.app can configure and manage
+#                        /usr/local/etc/tunlock-proxy.json (root, mode 600).
+#                        For a manual outbound (Shadowsocks/VLESS/custom), put
+#                        its sing-box outbound, tagged "proxy", in a root-only
+#                        file (mode 600):
 #                        SINGBOX_OUTBOUND=/usr/local/etc/tunlock-outbound.json
 #                        With UPSTREAM=proxy its server and server_port must
 #                        equal PROXY_HOST and PROXY_PORT.

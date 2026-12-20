@@ -34,8 +34,11 @@ struct SettingsView: View {
     }
     @AppStorage("notify") private var notify = true
     @State private var proxyCheck: Check = .idle
+    @State private var proxySource: ProxyOutboundSource
+    @State private var proxyForm = ManagedProxyForm.fromInstalled()
     @State private var saving = false
     @State private var saveError: String?
+    @State private var ignoreNextFormChange = false
     @State private var saved = false
     @State private var confirmUninstall = false
     @State private var newNet = ""
@@ -49,7 +52,11 @@ struct SettingsView: View {
 
     enum Tab: Hashable { case connection, exit, exceptions, activity, general }
 
-    init(tab: Tab = .connection) { _tab = State(initialValue: tab) }
+    init(tab: Tab = .connection) {
+        _tab = State(initialValue: tab)
+        let initial = TunConfig.loadDraft() ?? TunConfig.loadInstalled() ?? TunConfig()
+        _proxySource = State(initialValue: initial.usesManualOutbound ? .manual : .managed)
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -62,7 +69,12 @@ struct SettingsView: View {
             }
         }
         .frame(width: 600, height: 620)
-        .onChange(of: config) { _ in saved = false }
+        .onChange(of: config) { _ in saved = false; saveError = nil }
+        .onChange(of: proxyForm) { _ in
+            saved = false
+            if ignoreNextFormChange { ignoreNextFormChange = false } else { saveError = nil }
+        }
+        .onChange(of: proxySource) { _ in saved = false; saveError = nil }
         .onReceive(NotificationCenter.default.publisher(for: .tunlockSettingsTab)) { note in
             if let next = note.object as? Tab { tab = next }
         }
@@ -170,6 +182,7 @@ struct SettingsView: View {
                         removeDraft(ifStill: loadedDraft)
                         loadedDraft = nil
                         config = TunConfig.loadInstalled() ?? TunConfig()
+                        proxySource = config.usesManualOutbound ? .manual : .managed
                         resetCheck()
                     }
                     Spacer()
@@ -193,7 +206,13 @@ struct SettingsView: View {
                         .keyboardShortcut(.defaultAction)
                 case .failed(let report):
                     // The form keeps what the user entered: fixing starts from it.
-                    ApplyReportView(report: report, fix: { applyStage = .idle }, retry: applyAndTurnOn)
+                    ApplyReportView(report: report, fix: {
+                        if ApplyOutcome(output: report.details)?.values["reason"] == "proxy_auth" {
+                            showAllSettings = true
+                            tab = .connection
+                        }
+                        applyStage = .idle
+                    }, retry: applyAndTurnOn)
                 }
             }
             .padding(.horizontal, 16).padding(.vertical, 12)
@@ -254,6 +273,7 @@ struct SettingsView: View {
                 removeDraft(ifStill: loadedDraft)
                 loadedDraft = nil
                 config = TunConfig.loadInstalled() ?? TunConfig()
+                proxySource = config.usesManualOutbound ? .manual : .managed
             }
         }
         .padding(16)
@@ -271,6 +291,7 @@ struct SettingsView: View {
             Spacer()
             Button(L("Load", "Загрузить")) {
                 config = TunConfig.parse(draft)
+                proxySource = config.usesManualOutbound ? .manual : .managed
                 loadedDraft = draft
                 resetCheck()
             }
@@ -375,8 +396,11 @@ struct SettingsView: View {
             Text(L("Connection", "Подключение"))
         } footer: {
             FooterText(config.isProxy
-                ? L("You have a proxy (IP, port, login, password) set up in your TUN app, e.g. Karing. Tunlock lets the Mac reach only that proxy and opens the internet only when traffic exits with the proxy's IP.",
-                    "У вас есть прокси (IP, порт, логин, пароль), настроенный в TUN-приложении, например в Karing. Tunlock разрешит Mac связываться только с этим прокси и откроет интернет, только когда трафик выходит с IP прокси.")
+                ? (config.builtinTun
+                   ? L("Tunlock connects its built-in sing-box directly to your proxy. Only that proxy is reachable outside the tunnel, and the internet opens only when traffic exits with the expected IP or country.",
+                       "Tunlock подключает встроенный sing-box напрямую к вашему прокси. Вне туннеля доступен только этот прокси, а интернет открывается только при подтверждённом выходе.")
+                   : L("You have a proxy (IP, port, login, password) set up in your TUN app, e.g. Karing. Tunlock lets the Mac reach only that proxy and opens the internet only when traffic exits with the proxy's IP.",
+                       "У вас есть прокси (IP, порт, логин, пароль), настроенный в TUN-приложении, например в Karing. Tunlock разрешит Mac связываться только с этим прокси и откроет интернет, только когда трафик выходит с IP прокси."))
                 : L("You have your own server (VPS) you can SSH into. Tunlock keeps the SSH tunnel up; your TUN app sends traffic into it.",
                     "У вас есть свой сервер (VPS) с доступом по SSH. Tunlock держит SSH-туннель, а TUN-приложение отправляет в него трафик."))
         }
@@ -386,6 +410,43 @@ struct SettingsView: View {
         Section {
             TextField(L("Proxy IP", "IP прокси"), text: $config.proxyHost, prompt: Text("198.51.100.20"))
             TextField(L("Proxy port", "Порт прокси"), text: $config.proxyPort, prompt: Text("8080"))
+            if config.builtinTun {
+                Picker(L("Built-in proxy settings", "Настройка прокси для sing-box"), selection: $proxySource) {
+                    ForEach(ProxyOutboundSource.allCases) { Text($0.title).tag($0) }
+                }
+                if proxySource == .managed {
+                    Picker(L("Protocol", "Протокол"), selection: $proxyForm.kind) {
+                        ForEach(ProxyProtocol.allCases) { Text($0.title).tag($0) }
+                    }
+                    if proxyForm.kind == .http {
+                        Toggle(L("Use TLS (HTTPS proxy)", "Использовать TLS (HTTPS-прокси)"), isOn: $proxyForm.tls)
+                        if proxyForm.tls {
+                            TextField(L("TLS server name (SNI)", "Имя сервера TLS (SNI)"),
+                                      text: $proxyForm.tlsServerName,
+                                      prompt: Text(L("optional, e.g. proxy.example.com", "необязательно, напр. proxy.example.com")))
+                        }
+                    }
+                    Label(proxyForm.transportLabel,
+                          systemImage: proxyForm.kind == .http && proxyForm.tls ? "lock.fill" : "network")
+                        .font(.caption).foregroundStyle(.secondary)
+                    Toggle(L("Requires login and password", "Требуется логин и пароль"), isOn: $proxyForm.useAuth)
+                    if proxyForm.useAuth {
+                        let savedPrompt = proxyForm.hasSavedOutbound && proxyForm.hasSavedAuth
+                            ? L("Saved — leave empty to keep", "Сохранено — оставьте пустым") : ""
+                        TextField(L("Login", "Логин"), text: $proxyForm.username, prompt: Text(savedPrompt))
+                        SecureField(L("Password", "Пароль"), text: $proxyForm.password, prompt: Text(savedPrompt))
+                        if proxyForm.hasSavedOutbound, proxyForm.hasSavedAuth,
+                           proxyForm.username.isEmpty, proxyForm.password.isEmpty {
+                            Text(L("Saved credentials stay in \(Paths.managedOutbound) (root, 600). Enter both fields to replace them.",
+                                   "Сохранённые учётные данные лежат в \(Paths.managedOutbound) (root, 600). Чтобы заменить их, заполните оба поля."))
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                } else {
+                    TextField("SINGBOX_OUTBOUND", text: $config.singboxOutbound,
+                              prompt: Text("/usr/local/etc/tunlock-outbound.json"))
+                }
+            }
             hopNameField(L("Proxy name (shown in the menu)", "Название прокси (для меню)"), key: entryNameKey,
                          example: L("e.g. New York", "например, Нью-Йорк"))
             hopNameField(L("Exit name (shown in the menu)", "Название выхода (для меню)"), key: exitNameKey,
@@ -398,8 +459,11 @@ struct SettingsView: View {
         } header: {
             Text(L("Proxy", "Прокси"))
         } footer: {
-            FooterText(L("Only the IP and port. The login and password stay in your TUN app: Tunlock never needs or sees them. Use the IP address, not a name: DNS is blocked while protected.",
-                         "Только IP и порт. Логин и пароль остаются в TUN-приложении: Tunlock они не нужны, и он их не видит. Указывайте IP, а не имя: в защищённом режиме DNS заблокирован."))
+            FooterText(config.builtinTun
+                ? L("The IP and port are shared by the firewall and the built-in sing-box. Credentials are stored in a root-only file (mode 600) and never written to tunlock.conf, logs, status, or MCP. Use an IPv4 address: DNS is blocked while protected.",
+                    "IP и порт общие для файрвола и встроенного sing-box. Учётные данные хранятся в файле только для root (права 600) и не попадают в tunlock.conf, журналы, статус или MCP. Указывайте IPv4-адрес: в защищённом режиме DNS заблокирован.")
+                : L("Only the IP and port. The login and password stay in your TUN app: Tunlock never needs or sees them. Use the IP address, not a name: DNS is blocked while protected.",
+                    "Только IP и порт. Логин и пароль остаются в TUN-приложении: Tunlock они не нужны, и он их не видит. Указывайте IP, а не имя: в защищённом режиме DNS заблокирован."))
         }
     }
 
@@ -425,12 +489,22 @@ struct SettingsView: View {
                     config.tunService = ""
                     if config.tunAddr.isEmpty { config.tunAddr = "10.20.0.1" }
                     config.tunMask = "0xfffffffc"
+                    if config.isProxy, config.singboxOutbound.isEmpty {
+                        config.singboxOutbound = Paths.managedOutbound
+                        proxySource = .managed
+                    }
                 }
             if config.builtinTun {
                 TextField(L("TUN address", "Адрес TUN"), text: $config.tunAddr, prompt: Text("10.20.0.1"))
-                Text(config.isProxy || config.forward != .socks
-                     ? L("Tunlock starts sing-box itself. For a proxy or a -L forward, put the sing-box outbound tagged \"proxy\" in a root-only file and set SINGBOX_OUTBOUND (see README).",
-                         "Tunlock сам запускает sing-box. Для прокси или проброса -L положите outbound sing-box с тегом \"proxy\" в файл только для root и укажите SINGBOX_OUTBOUND (см. README).")
+                Text(config.isProxy
+                     ? (proxySource == .managed
+                        ? L("Tunlock starts sing-box itself and keeps its proxy outbound in sync with the Proxy section above.",
+                            "Tunlock сам запускает sing-box и автоматически обновляет outbound из раздела «Прокси» выше.")
+                        : L("Tunlock starts sing-box itself with your manual SINGBOX_OUTBOUND file (root-only, mode 600). Its server and port must match Proxy IP and port.",
+                            "Tunlock сам запускает sing-box с вашим ручным файлом SINGBOX_OUTBOUND (только для root, права 600). Его адрес и порт должны совпадать с разделом «Прокси»."))
+                     : config.forward != .socks
+                     ? L("Tunlock starts sing-box itself. For a -L forward, put the sing-box outbound tagged \"proxy\" in a root-only file and set SINGBOX_OUTBOUND (see README).",
+                         "Tunlock сам запускает sing-box. Для проброса -L положите outbound sing-box с тегом \"proxy\" в файл только для root и укажите SINGBOX_OUTBOUND (см. README).")
                      : L("Tunlock starts sing-box itself and sends traffic into the SSH SOCKS forward. TCP only.",
                          "Tunlock сам запускает sing-box и отправляет трафик в SOCKS-проброс SSH. Только TCP."))
                     .font(.caption).foregroundStyle(.secondary)
@@ -659,6 +733,13 @@ struct SettingsView: View {
             if config.proxyHost.isEmpty || config.proxyPort.isEmpty {
                 return (L("Enter the proxy's IP and port", "Укажите IP и порт прокси"), .connection)
             }
+            if config.builtinTun {
+                if proxySource == .managed {
+                    if let error = proxyForm.validationError() { return (error, .connection) }
+                } else if clean(config.singboxOutbound).isEmpty {
+                    return (L("Enter the SINGBOX_OUTBOUND file path", "Укажите путь к файлу SINGBOX_OUTBOUND"), .connection)
+                }
+            }
         } else if config.vpsIP.isEmpty {
             return (L("Enter your server's IP", "Укажите IP сервера"), .connection)
         }
@@ -767,8 +848,15 @@ struct SettingsView: View {
                 }
                 .buttonStyle(.link)
                 .fixedSize(horizontal: false, vertical: true)
-            } else if let saveError {
-                Text(saveError).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+            } else if let err = saveError {
+                HStack(alignment: .top, spacing: 6) {
+                    Text(err).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                    Button { saveError = nil } label: {
+                        Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.borderless)
+                    .help(L("Dismiss", "Скрыть"))
+                }
             } else if saved {
                 Label(L("Applied", "Применено"), systemImage: "checkmark.circle.fill").foregroundStyle(.green)
             } else if model.needsUpdate {
@@ -875,8 +963,11 @@ struct SettingsView: View {
             }
             switch result {
             case .notTun:
-                ipCheck = .failed(L("\(clean(c.tunAddr)) is not a TUN interface right now: turn the TUN app on",
-                                    "\(clean(c.tunAddr)) сейчас не TUN-интерфейс: включите TUN-приложение"))
+                ipCheck = .failed(c.builtinTun
+                    ? L("\(clean(c.tunAddr)) is not up yet: save settings and turn Tunlock on",
+                        "\(clean(c.tunAddr)) ещё не поднят: сохраните настройки и включите Tunlock")
+                    : L("\(clean(c.tunAddr)) is not a TUN interface right now: turn the TUN app on",
+                        "\(clean(c.tunAddr)) сейчас не TUN-интерфейс: включите TUN-приложение"))
             case .ambiguousTun:
                 ipCheck = .failed(tunConflictMessage())
             case .noAnswer:
@@ -944,18 +1035,50 @@ struct SettingsView: View {
         saving = true
         saveError = nil
         let version = loadedDraft  // the draft being saved, fixed now: "Load" may change loadedDraft meanwhile
-        let snapshot = config
+        var snapshot = config
+        let outboundPlan: OutboundInstallPlan
+        if snapshot.isProxy, snapshot.builtinTun, proxySource == .managed {
+            snapshot.singboxOutbound = Paths.managedOutbound
+            outboundPlan = proxyForm.installPlan(host: snapshot.proxyHost, port: snapshot.proxyPort)
+        } else {
+            if !snapshot.builtinTun, snapshot.singboxOutbound == Paths.managedOutbound {
+                snapshot.singboxOutbound = ""
+            }
+            outboundPlan = .none
+        }
         Task {
             // Under protection a config whose exit fails is rolled back (#22).
-            saveError = await model.apply(snapshot, passwordless: passwordless, confirmOff: confirmOff,
-                                          verify: model.mode == "protected")?.text
+            let report = await model.apply(snapshot, passwordless: passwordless, confirmOff: confirmOff,
+                                           verify: model.mode == "protected", outbound: outboundPlan)
             saving = false
-            saved = saveError == nil
+            saved = report == nil
             // Show what is installed, not what was asked for.
             confirmOff = FileManager.default.fileExists(atPath: Paths.confirmOff)
-            if saved, version != nil {  // that draft is now the real config; a newer one stays
-                removeDraft(ifStill: version)
-                if loadedDraft == version { loadedDraft = nil }
+            if let report {
+                let outcome = ApplyOutcome(output: report.details)
+                if outcome?.result == "rolled_back" {
+                    // Rolled back to the last verified settings: clear rejected credentials
+                    // so the form matches the restored working state.
+                    let restored = ManagedProxyForm.fromInstalled()
+                    if restored != proxyForm {
+                        ignoreNextFormChange = true
+                        proxyForm = restored
+                    }
+                } else if outcome?.values["reason"] == "proxy_auth", !proxyForm.password.isEmpty {
+                    ignoreNextFormChange = true
+                    proxyForm.password = ""
+                }
+                let summary = [report.title, report.reason, report.now, report.hint]
+                    .filter { !$0.isEmpty }.joined(separator: "\n")
+                saveError = summary.isEmpty ? report.text : summary
+            } else {
+                saveError = nil
+                config = snapshot
+                proxyForm = ManagedProxyForm.fromInstalled()
+                if version != nil {  // that draft is now the real config; a newer one stays
+                    removeDraft(ifStill: version)
+                    if loadedDraft == version { loadedDraft = nil }
+                }
             }
         }
     }

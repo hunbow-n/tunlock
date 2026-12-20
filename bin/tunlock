@@ -421,14 +421,16 @@ cmd_tun_run() {
 
 tun_log_size() { local n; n=$(wc -c < "$TUN_LOG" 2>/dev/null) || n=0; echo $((n)); }
 
-# The sing-box log, from byte $1 on, holds a SOCKS5 login rejection. The
-# line names only the destination, so nothing secret is kept or shown.
+# The sing-box log, from byte $1 on, holds a proxy authentication rejection
+# (SOCKS5 or HTTP 407). The line names only the destination, so nothing secret
+# is kept or shown.
 proxy_auth_rejected() {
   local size from=$1
   size=$(tun_log_size)
   (( size >= from )) || from=0  # the log was cut meanwhile
   # Not a pipe: grep -q would SIGPIPE tail, and pipefail turns a match into "no" (#45).
-  grep -qF 'socks5: incorrect user name or password' < <(tail -c "+$((from + 1))" "$TUN_LOG" 2>/dev/null)
+  grep -qE 'socks5: incorrect user name or password|outbound/http\[proxy\]: authentication required' \
+    < <(tail -c "+$((from + 1))" "$TUN_LOG" 2>/dev/null)
 }
 
 tun_client_start() {
@@ -1298,7 +1300,7 @@ guard_tick() {
       G_EGRESS_OK=0 G_EGRESS_CHECK=no_answer G_EGRESS_MISSES=0
       # Seen during this probe only: a retry with fixed credentials clears it.
       if tun_managed && proxy_auth_rejected "$log_from"; then
-        (( G_PROXY_AUTH )) || log "the SOCKS5 proxy rejected the login or password; fix them in $SINGBOX_OUTBOUND"
+        (( G_PROXY_AUTH )) || log "the proxy rejected the login or password; fix them in Tunlock or $SINGBOX_OUTBOUND"
         G_PROXY_AUTH=1
       else G_PROXY_AUTH=0
       fi
@@ -1376,7 +1378,7 @@ CHECK_ID_RE='^[0-9a-f]{32}$'
 
 checks_init() {
   checks_dirs
-  G_CHECKS='' G_CONF_HASH=$(conf_hash)
+  G_CHECKS='' G_CONF_HASH=$(conf_hash) G_OUTBOUND_HASH=$(outbound_hash)
 }
 
 # Recreated when missing; a failure only means tunlock run gets no answer.
@@ -1387,15 +1389,32 @@ checks_dirs() {
 
 conf_hash() { shasum -a 256 < "$CONF" 2>/dev/null | awk '{ print $1 }'; }
 
+outbound_hash() {
+  if [[ ${TUN_ENGINE:-} == sing-box && -n ${SINGBOX_OUTBOUND:-} && -r ${SINGBOX_OUTBOUND:-} ]]; then
+    shasum -a 256 < "$SINGBOX_OUTBOUND" 2>/dev/null | awk '{ print $1 }'
+  fi
+}
+
 # install.sh --verify restores this copy when a new config gets no verified
 # exit (#22). Only the config this guard loaded counts: the installer replaces
 # the file before it restarts the guard, so a newer file is not yet verified.
+# When the built-in TUN uses an outbound file, snapshot it too (mode 600) so
+# changing only the proxy credentials or protocol can still roll back (#76).
 save_good_conf() {
-  local tmp=$STATE_DIR/last-good.conf.$$
+  local tmp=$STATE_DIR/last-good.conf.$$ ob_tmp=$STATE_DIR/last-good-outbound.json.$$
   if cp "$CONF" "$tmp" 2>/dev/null && [[ $(shasum -a 256 < "$tmp" | awk '{ print $1 }') == "$G_CONF_HASH" ]]; then
-    chmod 644 "$tmp" && mv -f "$tmp" "$STATE_DIR/last-good.conf" && G_GOOD_SAVED=1
+    if [[ -n $G_OUTBOUND_HASH ]]; then
+      if [[ -r $SINGBOX_OUTBOUND ]] && ( umask 077; cp "$SINGBOX_OUTBOUND" "$ob_tmp" 2>/dev/null ) \
+        && [[ $(shasum -a 256 < "$ob_tmp" | awk '{ print $1 }') == "$G_OUTBOUND_HASH" ]]; then
+        chmod 600 "$ob_tmp" && mv -f "$ob_tmp" "$STATE_DIR/last-good-outbound.json" \
+          && chmod 644 "$tmp" && mv -f "$tmp" "$STATE_DIR/last-good.conf" && G_GOOD_SAVED=1
+      fi
+    else
+      rm -f "$STATE_DIR/last-good-outbound.json"
+      chmod 644 "$tmp" && mv -f "$tmp" "$STATE_DIR/last-good.conf" && G_GOOD_SAVED=1
+    fi
   fi
-  rm -f "$tmp"
+  rm -f "$tmp" "$ob_tmp"
 }
 
 # Requests are read by a scanner in the background, never by the tick: the
@@ -1908,7 +1927,7 @@ reason_text() {
     sleep) echo "the Mac is going to sleep; the exit is checked again after wake" ;;
     tun_ambiguous) tun_conflict_text ;;
     no_tun) echo "no TUN interface; turn on your TUN app in TUN mode" ;;
-    proxy_auth) echo "the SOCKS5 proxy rejected the login or password; fix them in SINGBOX_OUTBOUND" ;;
+    proxy_auth) echo "the proxy rejected the login or password; fix them in Tunlock or SINGBOX_OUTBOUND" ;;
     entry_down) echo "the TCP port of the entry ($(state_get entry)) does not answer; check the proxy or server" ;;
     ssh_down) echo "SSH forward is down; waiting for it to reconnect (tunlock logs)" ;;
     exit_mismatch) echo "the exit answered from $(state_get egress_ip), not the expected one; pin it in the app only if you changed it" ;;

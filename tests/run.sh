@@ -581,10 +581,13 @@ sbx_auth='sed -i "" "/^SSH_FORWARD=/d" "$STUB/conf"; printf "SSH_FORWARD=\"-D 10
 reason_case "rejection logged before this probe is not this one" "blocked exit_no_answer no_answer" \
   "$sbx_auth; echo 'old: socks5: incorrect user name or password' > \"\$STUB/tun.log\""; rm -rf "$STUB"
 reason_case "SOCKS5 proxy rejects the credentials" "blocked proxy_auth no_answer" "$sbx_auth; touch \"\$STUB/auth_reject\""
-grep -q 'SOCKS5 proxy rejected the login or password' <<< "$(human)" && ok "reason: status names the rejected credentials" \
+grep -q 'proxy rejected the login or password' <<< "$(human)" && ok "reason: status names the rejected credentials" \
   || ko "reason: status names the rejected credentials" "$(human)"
 grep -q 'incorrect user name' "$STUB/run/state" && ko "reason: the log line stays out of the state" "$(cat "$STUB/run/state")" \
   || ok "reason: the log line stays out of the state"; rm -rf "$STUB"
+reason_case "HTTP proxy rejects the credentials (407)" "blocked proxy_auth no_answer" "$sbx_auth; touch \"\$STUB/http_auth_reject\""
+grep -q 'proxy rejected the login or password' <<< "$(human)" && ok "reason: HTTP 407 is reported as proxy_auth" \
+  || ko "reason: HTTP 407 is reported as proxy_auth" "$(human)"; rm -rf "$STUB"
 guard_setup; eval "$sbx_auth"; touch "$STUB/auth_reject"
 printf '#!/bin/bash\n[[ $1 == 0 ]] && { rm -f "$STUB/auth_reject"; echo 203.0.113.10 > "$STUB/egress"; sleep 3; }\nexit 0\n' > "$hook"; gt 2 "$hook"
 expect_eq "reason: fixed credentials reach a verified exit" "$(grep -c 'rejected the login' "$STUB/guard.log") $(verdict) $(reason)" "1 protected ok"; rm -rf "$STUB"
@@ -1207,6 +1210,29 @@ expect_eq "verify: without a last verified config the internet stays closed" "$(
   "tunlock-apply: result=not_verified $failed fallback=none"
 expect_eq "verify: the same config as the last verified one is not restored again" "$(vr '' "$STUB/conf" | head -1)" \
   "tunlock-apply: result=not_verified $failed fallback=same"
+# #76: when tunlock.conf is unchanged but the managed outbound changed (e.g. password/protocol), rollback still triggers.
+echo '{"type":"socks","server_port":1080,"password":"new"}' > "$STUB/ob.json"
+echo '{"type":"socks","server_port":1080,"password":"old"}' > "$STUB/last-ob.json"
+# shellcheck disable=SC2329  # invoked indirectly by verify_or_roll_back
+out=$( ( die() { echo "die: $*"; exit 1; }; roll_back() { echo "roll_back $1 $2"; exit 0; }
+         verify_or_roll_back "$STUB/cli" "$STUB/conf" "$STUB/conf" "$STUB/ob.json" "$STUB/last-ob.json" ) )
+expect_eq "verify: changed managed outbound triggers rollback even when tunlock.conf is identical" \
+  "$out" "roll_back $STUB/conf $failed"
+# #76: update_outbound_fields preserves credentials while updating non-secret fields; write_outbound_meta excludes secrets.
+eval "$(sed -n '/^update_outbound_fields()/,/^}/p; /^write_outbound_meta()/,/^}/p' install.sh)"
+printf '{"type":"socks","tag":"proxy","server":"198.51.100.1","server_port":1080,"version":"5","username":"alice","password":"s3cr3t!\\"$"}\n' > "$STUB/m.json"
+update_outbound_fields "$STUB/m.json" "198.51.100.20" "443" "http" "1" "proxy.example.com"
+expect_eq "outbound update: updates host, port, type, tls and keeps credentials intact" \
+  "$(plutil -extract type raw -o - "$STUB/m.json") $(plutil -extract server raw -o - "$STUB/m.json") $(plutil -extract server_port raw -o - "$STUB/m.json") $(plutil -extract tls.enabled raw -o - "$STUB/m.json") $(plutil -extract tls.insecure raw -o - "$STUB/m.json") $(plutil -extract tls.server_name raw -o - "$STUB/m.json") $(plutil -extract username raw -o - "$STUB/m.json")" \
+  "http 198.51.100.20 443 true false proxy.example.com alice"
+# shellcheck disable=SC2329  # stubbed for write_outbound_meta without root
+chown() { :; }
+write_outbound_meta "$STUB/m.json" "$STUB/meta"
+unset -f chown
+expect_eq "outbound meta: records transport and auth flag without secrets" \
+  "$(tr '\n' ' ' < "$STUB/meta")" "type=http tls=1 server_name=proxy.example.com auth=1 "
+grep -qE 'alice|s3cr3t' "$STUB/meta" && ko "outbound meta: leaked credentials" "$(cat "$STUB/meta")" \
+  || ok "outbound meta: never contains username or password"
 expect_eq "verify: a restored config without a verified exit never loops" "$(vr "reason=proxy_auth" | head -1)" \
   "tunlock-apply: result=rollback_failed reason=proxy_auth restore_reason=entry_down"
 # shellcheck disable=SC2034  # read by verify_or_roll_back, loaded by eval above

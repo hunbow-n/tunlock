@@ -217,13 +217,23 @@ enum MCPServer {
     /// that would come out different. Validation and saving must see the same file.
     static func roundTrip(_ conf: String) -> (saved: String, changed: [String], merged: String) {
         var parsed = TunConfig.parse(conf)
-        if !parsed.isProxy, parsed.identity.isEmpty, let installed = TunConfig.loadInstalled(), !installed.isProxy {
+        let installedConfig = TunConfig.loadInstalled()
+        if !parsed.isProxy, parsed.identity.isEmpty, let installed = installedConfig, !installed.isProxy {
             parsed.identity = installed.identity  // keep the user's key file; the agent never saw its path
         }
         var changed: [String] = []
+        // SINGBOX_OUTBOUND points to a root-only file with credentials: an agent
+        // may not set or change it through MCP; keep the installed value when omitted.
+        let installedOutbound = installedConfig?.singboxOutbound ?? ""
+        if parsed.singboxOutbound.isEmpty {
+            parsed.singboxOutbound = installedOutbound
+        } else if parsed.singboxOutbound != installedOutbound {
+            changed.append("SINGBOX_OUTBOUND: advanced setting, change it in Tunlock or tunlock.conf, not through MCP "
+                           + "(installed: \(installedOutbound.isEmpty ? "unset" : installedOutbound), draft: \(parsed.singboxOutbound))")
+        }
         // Advanced keys have no field in the form: an agent may not set or change
         // them. Ones it leaves out keep their installed values.
-        let installed = TunConfig.loadInstalled()?.extras ?? []
+        let installed = installedConfig?.extras ?? []
         let installedExtras = Dictionary(installed.map { ($0.key, $0.value) }, uniquingKeysWith: { a, _ in a })
         for (key, value) in parsed.extras where installedExtras[key] != value {
             changed.append("\(key): advanced setting, change it by hand in tunlock.conf, not through MCP "
@@ -236,7 +246,7 @@ enum MCPServer {
         }
         let saved = parsed.render()
         let a = lines(effective(merged).text), b = lines(effective(saved).text)
-        changed += a.keys.sorted().filter { !["TUN_IFACE", "TUN_CONFLICT", "SSH_IDENTITY"].contains($0) && a[$0] != b[$0] }
+        changed += a.keys.sorted().filter { !["TUN_IFACE", "TUN_CONFLICT", "SSH_IDENTITY", "SINGBOX_OUTBOUND"].contains($0) && a[$0] != b[$0] }
             .map { "\($0): \(a[$0] ?? "") -> \(b[$0] ?? "")" }
         return (saved, changed, merged)
     }

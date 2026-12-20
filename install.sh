@@ -1,6 +1,6 @@
 #!/bin/bash
 # Install tunlock: root guard (LaunchDaemon) + per-user SSH keeper (LaunchAgent).
-# Usage: sudo ./install.sh [--sudoers] [--confirm-off] [--user NAME] [--config FILE] [--verify]
+# Usage: sudo ./install.sh [--sudoers] [--confirm-off] [--user NAME] [--config FILE] [--outbound FILE | --update-outbound ...] [--verify]
 #   --sudoers      let the user switch modes and run the leak test without a password
 #                  (without it, an existing passwordless entry is removed)
 #   --confirm-off  turning protection off always asks for the Mac password, even
@@ -8,6 +8,9 @@
 #                  (without it, the setting is cleared)
 #   --user     account that owns the SSH key (default: the one that ran sudo)
 #   --config   validate a proposed config before replacing the installed one
+#   --outbound validate and install the root-only managed proxy outbound (mode 600)
+#   --update-outbound  update non-secret fields (host, port, type, tls) of the
+#                      existing managed proxy outbound without reading credentials
 #   --verify   turn protection on and keep the config only once its exit is
 #              verified; otherwise restore the last verified config and verify
 #              it again. The internet stays closed until an exit is verified.
@@ -76,9 +79,16 @@ reason_of() { local r=${1%% *}; echo "${r#reason=}"; }
 # reinstalls the last config the guard verified. Protected mode is never left,
 # so pf keeps everything closed until an exit is verified.
 # TUNLOCK_ROLLBACK_INFO marks the run that restores, so it never loops.
-verify_or_roll_back() { # cli conf last-good
+verify_or_roll_back() { # cli conf last-good [managed-outbound last-good-outbound]
   local info fallback=0 failed=${TUNLOCK_ROLLBACK_INFO:-}
-  [[ -n $failed || ! -s $3 ]] || cmp -s "$3" "$2" || fallback=1
+  local ob=${4:-} last_ob=${5:-}
+  if [[ -z $failed && -s $3 ]]; then
+    if ! cmp -s "$3" "$2"; then
+      fallback=1
+    elif [[ -n $ob && -s $last_ob ]] && ! cmp -s "$last_ob" "$ob"; then
+      fallback=1
+    fi
+  fi
   apply_progress "$([[ -n $failed ]] && echo restoring || echo verifying)" "$APPLY_TUN_WAIT" "$fallback"
   if info=$(verify_exit "$1" "$APPLY_TUN_WAIT"); then
     if [[ -z $failed ]]; then echo "tunlock-apply: result=applied"; return 0; fi
@@ -102,12 +112,69 @@ verify_or_roll_back() { # cli conf last-good
 roll_back() { # last-good info
   echo "install: the exit was not verified ($(reason_of "$2")); restoring the last verified config" >&2
   apply_progress restoring "$APPLY_TUN_WAIT" 0
-  TUNLOCK_ROLLBACK_INFO=$2 exec /bin/bash "$SRC/install.sh" "${ROLLBACK_ARGS[@]}" --config "$1"
+  local -a extra=()
+  if [[ -s /var/db/tunlock/last-good-outbound.json ]] \
+    && grep -Eq "^SINGBOX_OUTBOUND=[\"']?${MANAGED_OUTBOUND}[\"']?([[:space:]]|$)" "$1"; then
+    extra=(--outbound /var/db/tunlock/last-good-outbound.json)
+  fi
+  TUNLOCK_ROLLBACK_INFO=$2 exec /bin/bash "$SRC/install.sh" "${ROLLBACK_ARGS[@]}" --config "$1" "${extra[@]}"
+}
+
+# Updates only non-secret fields on a staged copy of the managed outbound JSON
+# so credentials stay inside the mode-600 file and never enter shell args (#76).
+update_outbound_fields() { # file host port type tls sni
+  local file=$1 host=$2 port=$3 type=$4 tls=$5 sni=$6
+  plutil -replace server -string "$host" -r "$file" || die "could not update outbound server"
+  plutil -replace server_port -integer "$port" -r "$file" || die "could not update outbound server_port"
+  if [[ -n $type ]]; then
+    plutil -replace type -string "$type" -r "$file" || die "could not update outbound type"
+    if [[ $type == socks ]]; then
+      plutil -replace version -string "5" -r "$file" || die "could not update outbound version"
+      plutil -remove tls -r "$file" 2>/dev/null || true
+    else
+      plutil -remove version -r "$file" 2>/dev/null || true
+      if [[ $tls == 1 ]]; then
+        local tls_json='{"enabled":true,"insecure":false}'
+        [[ -z $sni ]] || tls_json="{\"enabled\":true,\"insecure\":false,\"server_name\":\"$sni\"}"
+        plutil -replace tls -json "$tls_json" -r "$file" || die "could not update outbound tls"
+      else
+        plutil -remove tls -r "$file" 2>/dev/null || true
+      fi
+    fi
+  fi
+}
+
+# Non-secret summary of the installed managed outbound for the UI (mode 644):
+# never includes username or password, only whether auth is configured.
+write_outbound_meta() { # outbound_file meta_file
+  local ob=$1 meta=$2 type tls sni auth=0 tmp
+  if [[ ! -s $ob ]]; then
+    rm -f "$meta"
+    return 0
+  fi
+  type=$(plutil -extract type raw -o - "$ob" 2>/dev/null) || type=''
+  tls=$(plutil -extract tls.enabled raw -o - "$ob" 2>/dev/null) || tls=''
+  [[ $tls == true ]] && tls=1 || tls=0
+  sni=$(plutil -extract tls.server_name raw -o - "$ob" 2>/dev/null) || sni=''
+  if plutil -extract username raw -o /dev/null "$ob" 2>/dev/null \
+    || plutil -extract password raw -o /dev/null "$ob" 2>/dev/null; then
+    auth=1
+  fi
+  tmp=$(mktemp "${meta}.XXXXXX")
+  printf 'type=%s\ntls=%s\nserver_name=%s\nauth=%s\n' "$type" "$tls" "$sni" "$auth" > "$tmp"
+  chown root:wheel "$tmp"
+  chmod 644 "$tmp"
+  mv -f "$tmp" "$meta"
 }
 
 [[ $EUID == 0 ]] || die "run with sudo"
 USER_NAME=${SUDO_USER:-}
 CONFIG_SOURCE=''
+OUTBOUND_SOURCE=''
+UPDATE_OUTBOUND=0
+OUTBOUND_TYPE=''
+OUTBOUND_TLS=''
+OUTBOUND_SNI=''
 SUDOERS=0
 CONFIRM_OFF=0
 VERIFY=0
@@ -118,10 +185,19 @@ while (( $# )); do
     --verify) VERIFY=1 ;;
     --user) USER_NAME=${2:-}; shift ;;
     --config) CONFIG_SOURCE=${2:?--config needs a file}; shift ;;
+    --outbound) OUTBOUND_SOURCE=${2:?--outbound needs a file}; shift ;;
+    --update-outbound) UPDATE_OUTBOUND=1 ;;
+    --outbound-type) OUTBOUND_TYPE=${2:?--outbound-type needs socks or http}; shift ;;
+    --outbound-tls) OUTBOUND_TLS=${2:?--outbound-tls needs 0 or 1}; shift ;;
+    --outbound-sni) OUTBOUND_SNI=${2:-}; shift ;;
     *) die "unknown option $1" ;;
   esac
   shift
 done
+[[ -z $OUTBOUND_SOURCE || $UPDATE_OUTBOUND == 0 ]] || die "use either --outbound or --update-outbound, not both"
+[[ -z $OUTBOUND_TYPE || $OUTBOUND_TYPE == socks || $OUTBOUND_TYPE == http ]] || die "--outbound-type must be socks or http"
+[[ -z $OUTBOUND_TLS || $OUTBOUND_TLS == 0 || $OUTBOUND_TLS == 1 ]] || die "--outbound-tls must be 0 or 1"
+[[ -z $OUTBOUND_SNI || $OUTBOUND_SNI =~ ^[A-Za-z0-9._-]+$ ]] || die "--outbound-sni must be a plain hostname"
 [[ $USER_NAME =~ ^[A-Za-z_][A-Za-z0-9._-]*$ && $USER_NAME != root ]] || die "run with sudo from your own account, or pass --user"
 USER_UID=$(id -u "$USER_NAME") || die "no such user $USER_NAME"
 USER_HOME=$(dscl . -read "/Users/$USER_NAME" NFSHomeDirectory | awk '{ print $2 }')
@@ -145,24 +221,70 @@ root_only_path "$PREFIX/etc"
 install -d -o root -g wheel -m 755 "$PREFIX/libexec/tunlock" "$PREFIX/etc" "$PREFIX/bin"
 
 CONF=$PREFIX/etc/tunlock.conf
+MANAGED_OUTBOUND=$PREFIX/etc/tunlock-proxy.json
+OUTBOUND_META=/var/db/tunlock/outbound-meta
 staged_conf=''
+staged_outbound=''
+check_conf=''
+check_singbox=''
+cleanup_staged() {
+  local f
+  for f in "$staged_conf" "$staged_outbound" "$check_conf" "$check_singbox"; do
+    [[ -z $f ]] || rm -f "$f"
+  done
+}
+trap cleanup_staged EXIT
 config_to_check=$CONF
 config_label=$CONF
 if [[ -n $CONFIG_SOURCE ]]; then
   # Validate and publish the same root-owned copy, even if the source changes.
   staged_conf=$(mktemp "$PREFIX/etc/.tunlock.conf.XXXXXX")
-  trap 'rm -f "$staged_conf"' EXIT
   cat "$CONFIG_SOURCE" > "$staged_conf"
   config_to_check=$staged_conf
   config_label='the proposed config'
+fi
+if [[ -n $OUTBOUND_SOURCE ]]; then
+  [[ -r $OUTBOUND_SOURCE ]] || die "cannot read --outbound file"
+  staged_outbound=$(umask 077; mktemp "$PREFIX/etc/.tunlock-proxy.json.XXXXXX")
+  ( umask 077; cat "$OUTBOUND_SOURCE" > "$staged_outbound" )
+  chmod 600 "$staged_outbound"
+elif (( UPDATE_OUTBOUND )); then
+  [[ -s $MANAGED_OUTBOUND ]] || die "no saved proxy outbound to update; enter the proxy settings again"
+  staged_outbound=$(umask 077; mktemp "$PREFIX/etc/.tunlock-proxy.json.XXXXXX")
+  ( umask 077; cp "$MANAGED_OUTBOUND" "$staged_outbound" )
+  chmod 600 "$staged_outbound"
 fi
 if [[ -e $config_to_check ]]; then
   cli=$SRC/bin/tunlock
   TUNLOCK_CONF=$config_to_check "$cli" render-rules block >/dev/null || die "fix $config_label first"
   # The built-in TUN's outbound is root-only and must be checked before saving.
-  engine=$(TUNLOCK_CONF=$config_to_check "$cli" config | sed -n 's/^TUN_ENGINE=//p')
+  cfg_out=$(TUNLOCK_CONF=$config_to_check "$cli" config)
+  engine=$(sed -n 's/^TUN_ENGINE=//p' <<< "$cfg_out")
+  if (( UPDATE_OUTBOUND )); then
+    phost=$(sed -n 's/^PROXY_HOST=//p' <<< "$cfg_out")
+    pport=$(sed -n 's/^PROXY_PORT=//p' <<< "$cfg_out")
+    [[ -n $phost && -n $pport ]] || die "--update-outbound requires UPSTREAM=proxy with PROXY_HOST and PROXY_PORT"
+    update_outbound_fields "$staged_outbound" "$phost" "$pport" "$OUTBOUND_TYPE" "$OUTBOUND_TLS" "$OUTBOUND_SNI"
+  fi
   if [[ $engine == sing-box ]]; then
-    TUNLOCK_CONF=$config_to_check "$cli" render-singbox >/dev/null || die "fix $config_label or its SINGBOX_OUTBOUND first"
+    validate_conf=$config_to_check
+    cfg_ob=$(sed -n 's/^SINGBOX_OUTBOUND=//p' <<< "$cfg_out")
+    if [[ -n $staged_outbound && $cfg_ob == "$MANAGED_OUTBOUND" ]]; then
+      check_conf=$(mktemp "$PREFIX/etc/.tunlock.check.XXXXXX")
+      awk -v ob="$staged_outbound" '
+        /^SINGBOX_OUTBOUND=/ { print "SINGBOX_OUTBOUND=\"" ob "\""; next }
+        { print }
+      ' "$config_to_check" > "$check_conf"
+      validate_conf=$check_conf
+    fi
+    check_singbox=$(umask 077; mktemp "$PREFIX/etc/.tunlock-singbox.check.XXXXXX")
+    ( umask 077; TUNLOCK_CONF=$validate_conf "$cli" render-singbox > "$check_singbox" ) \
+      || die "fix $config_label or its SINGBOX_OUTBOUND first"
+    sb_bin=$SRC/bin/sing-box
+    [[ -x $sb_bin ]] || sb_bin=$PREFIX/libexec/tunlock/sing-box
+    if [[ -x $sb_bin ]]; then
+      "$sb_bin" check -c "$check_singbox" >/dev/null || die "sing-box rejected the proxy outbound configuration"
+    fi
   fi
   if grep -Eq '^VPS_IP=(192\.0\.2|198\.51\.100|203\.0\.113)\.' "$config_to_check"; then
     die "$config_label still has the example VPS_IP"
@@ -194,12 +316,20 @@ if [[ ! -e $config_to_check ]]; then
 fi
 chown root:wheel "$config_to_check"
 chmod 644 "$config_to_check"
+if [[ -n $staged_outbound ]]; then
+  chown root:wheel "$staged_outbound"
+  chmod 600 "$staged_outbound"
+  mv -f "$staged_outbound" "$MANAGED_OUTBOUND"
+  staged_outbound=''
+fi
 if [[ -n $staged_conf ]]; then
   mv -f "$staged_conf" "$CONF"
+  staged_conf=''
 fi
 
 # Root guard: owns pf. Mode starts as direct unless one was chosen before.
 install -d -o root -g wheel -m 755 /var/db/tunlock
+write_outbound_meta "$MANAGED_OUTBOUND" "$OUTBOUND_META"
 [[ -e /var/db/tunlock/mode ]] || echo direct > /var/db/tunlock/mode
 # The built-in TUN job loads before the guard restarts: a fresh guard then
 # sees no tunnel and starts it once pf rules are confirmed. launchd may run it
@@ -257,8 +387,9 @@ if (( VERIFY )); then
   ROLLBACK_ARGS=(--user "$USER_NAME" --verify)
   (( ! SUDOERS )) || ROLLBACK_ARGS+=(--sudoers)
   (( ! CONFIRM_OFF )) || ROLLBACK_ARGS+=(--confirm-off)
-  trap 'rm -f "$APPLY_FILE"' EXIT  # not run on the exec that restores
-  verify_or_roll_back "$PREFIX/libexec/tunlock/tunlock" "$CONF" /var/db/tunlock/last-good.conf
+  trap 'cleanup_staged; rm -f "$APPLY_FILE"' EXIT  # not run on the exec that restores
+  verify_or_roll_back "$PREFIX/libexec/tunlock/tunlock" "$CONF" /var/db/tunlock/last-good.conf \
+    "$MANAGED_OUTBOUND" /var/db/tunlock/last-good-outbound.json
   echo "Installed and protected: the exit is verified."
   exit 0
 fi

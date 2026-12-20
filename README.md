@@ -187,15 +187,23 @@ needs to be downloaded or installed.
 - With `SSH_FORWARD="-D 127.0.0.1:1080"` nothing else is needed: sing-box sends
   traffic into the SSH SOCKS forward, and a `JUMP_HOST` cascade (two servers)
   works as before. SSH carries TCP only, so UDP is refused, never sent around.
-- For a proxy or a Shadowsocks/VLESS server, write its
+- For a **SOCKS5 or HTTP (CONNECT)** proxy with the built-in TUN, configure
+  the proxy directly in Tunlock's **Connection** settings: choose SOCKS5 or
+  HTTP (optionally over TLS with certificate verification and optional SNI),
+  and enter the IP, port, and optional login/password. The same IP and port
+  feed both pf and sing-box. Tunlock writes the outbound to
+  `/usr/local/etc/tunlock-proxy.json` (root-only, mode 600) and links it in
+  `SINGBOX_OUTBOUND`; credentials never enter `tunlock.conf`, logs, status, or
+  MCP. If the proxy rejects the login or password (SOCKS5 or HTTP 407),
+  `tunlock on` stops waiting, the app and `tunlock status` report `proxy_auth`
+  with a direct button to fix the credentials, and the internet stays blocked.
+- For a manual outbound (e.g. Shadowsocks/VLESS or a custom file), write its
   [sing-box outbound](https://sing-box.sagernet.org/configuration/outbound/),
   tagged `"proxy"`, into a file owned by root with mode 600 and point
-  `SINGBOX_OUTBOUND` at it. The credentials stay out of `tunlock.conf`.
+  `SINGBOX_OUTBOUND` at it (or choose **Manual outbound file** in Settings).
   With `UPSTREAM=proxy` its `server` and `server_port` must equal
-  `PROXY_HOST` and `PROXY_PORT`. If they differ, the app reports an error
-  and leaves the installed configuration in place. If a SOCKS5 proxy rejects
-  the login or password, `tunlock on` stops waiting and the app and
-  `tunlock status` say so (reason `proxy_auth`); the internet stays blocked.
+  `PROXY_HOST` and `PROXY_PORT`; otherwise Tunlock refuses to apply and keeps
+  the installed configuration in place.
 - The guard starts sing-box (launchd job `tunlock.tun`) only behind confirmed
   firewall rules; `tunlock off` stops it. DNS goes through the tunnel. pf stays
   the lock: if sing-box stops, the internet stops.

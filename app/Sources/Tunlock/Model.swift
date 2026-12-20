@@ -348,13 +348,14 @@ final class StatusModel: ObservableObject {
     /// once its exit is verified, else restores the last verified one (#22).
     func apply(_ config: TunConfig, passwordless: Bool,
                confirmOff: Bool = FileManager.default.fileExists(atPath: Paths.confirmOff),
-               verify: Bool = false) async -> ApplyReport? {
+               verify: Bool = false,
+               outbound: OutboundInstallPlan = .none) async -> ApplyReport? {
         // The menu shows it, and the verdict changes it causes raise no notifications.
         if verify {
             busy = L("Applying settings…", "Применяю настройки…")
             applyStartedAt = Date().timeIntervalSince1970
         }
-        let report = await install(config, passwordless: passwordless, confirmOff: confirmOff, verify: verify)
+        let report = await install(config, passwordless: passwordless, confirmOff: confirmOff, verify: verify, outbound: outbound)
         if verify {
             busy = nil
             applyStartedAt = .infinity
@@ -374,7 +375,8 @@ final class StatusModel: ObservableObject {
         return [s["egress_ip"] ?? "", cc.isEmpty ? "" : "\(flagEmoji(cc)) \(countryName(cc))"].filter { !$0.isEmpty }.joined(separator: " ")
     }
 
-    private func install(_ config: TunConfig, passwordless: Bool, confirmOff: Bool, verify: Bool) async -> ApplyReport? {
+    private func install(_ config: TunConfig, passwordless: Bool, confirmOff: Bool, verify: Bool,
+                         outbound: OutboundInstallPlan = .none) async -> ApplyReport? {
         let hadConfig = TunConfig.loadInstalled() != nil
         if let error = await config.validate() {
             return applyFailureReport(output: error, saved: false, hadConfig: hadConfig, protection: "")
@@ -382,7 +384,30 @@ final class StatusModel: ObservableObject {
         let tmp = NSTemporaryDirectory() + "tunlock-\(UUID().uuidString).conf"
         do { try config.render().write(toFile: tmp, atomically: true, encoding: .utf8) } catch { return ApplyReport(title: error.localizedDescription) }
         defer { try? FileManager.default.removeItem(atPath: tmp) }
+        var outboundDir: String?
+        defer { if let dir = outboundDir { try? FileManager.default.removeItem(atPath: dir) } }
         var cmd = "/bin/bash \(shellQuote(Paths.bundled + "/install.sh")) --user \(shellQuote(NSUserName())) --config \(shellQuote(tmp))"
+        switch outbound {
+        case .none:
+            break
+        case .writeJSON(let data):
+            let dir = NSTemporaryDirectory() + "tunlock-ob-\(UUID().uuidString)"
+            let file = dir + "/outbound.json"
+            do {
+                try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true,
+                                                        attributes: [.posixPermissions: 0o700])
+                outboundDir = dir
+                guard FileManager.default.createFile(atPath: file, contents: data, attributes: [.posixPermissions: 0o600]) else {
+                    return ApplyReport(title: L("Could not write the temporary proxy file.", "Не удалось записать временный файл прокси."))
+                }
+            } catch {
+                return ApplyReport(title: error.localizedDescription)
+            }
+            cmd += " --outbound \(shellQuote(file))"
+        case .updateNonSecret(let kind, let tls, let serverName):
+            cmd += " --update-outbound --outbound-type \(shellQuote(kind.rawValue)) --outbound-tls \(tls ? "1" : "0")"
+            if !serverName.isEmpty { cmd += " --outbound-sni \(shellQuote(serverName))" }
+        }
         if passwordless { cmd += " --sudoers" }
         if confirmOff { cmd += " --confirm-off" }
         if verify { cmd += " --verify" }
@@ -480,7 +505,7 @@ final class StatusModel: ObservableObject {
             return L("The detected exit (\(exitText(s))) does not match the expected IP or country.",
                      "Фактический выход (\(exitText(s))) не соответствует ожидаемому IP или стране.")
         case "proxy_auth":
-            return L("The SOCKS5 proxy rejected the login or password.", "Прокси SOCKS5 отклонил логин или пароль.")
+            return L("The proxy rejected the login or password.", "Прокси отклонил логин или пароль.")
         case "exit_no_answer":
             if TunConfig.loadInstalled()?.builtinTun == true {
                 return L("No response through sing-box. Tunlock will check the exit again.",

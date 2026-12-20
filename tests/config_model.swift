@@ -111,6 +111,44 @@ enum ConfigModelTests {
         check("built-in TUN: TUN_ENGINE is not carried as an extra", !sbr.contains("TUN_ENGINE=\"sing-box\""))
         let sbBack = TunConfig.parse(sbr + "SINGBOX_OUTBOUND=/usr/local/etc/tunlock-outbound.json\n")
         check("built-in TUN: round trip keeps it and SINGBOX_OUTBOUND", sbBack.builtinTun && sbBack.render().contains("SINGBOX_OUTBOUND=\"/usr/local/etc/tunlock-outbound.json\""))
+        check("built-in TUN: manual outbound path is detected as manual", sbBack.usesManualOutbound)
+        var managedProxy = TunConfig()
+        managedProxy.upstream = "proxy"; managedProxy.proxyHost = "198.51.100.20"; managedProxy.proxyPort = "1080"
+        managedProxy.tunAddr = "10.20.0.1"; managedProxy.tunMask = "0xfffffffc"; managedProxy.builtinTun = true
+        managedProxy.singboxOutbound = Paths.managedOutbound
+        check("built-in TUN: managed outbound is not treated as manual", !managedProxy.usesManualOutbound && managedProxy.render().contains("SINGBOX_OUTBOUND=\"\(Paths.managedOutbound)\""))
+        managedProxy.upstream = "ssh"; managedProxy.vpsIP = "203.0.113.10"; managedProxy.forward = .socks; managedProxy.localPort = "1080"
+        check("built-in TUN: switching proxy to SSH drops managed proxy outbound", !managedProxy.render().contains(Paths.managedOutbound))
+
+        var form = ManagedProxyForm()
+        form.kind = .socks5; form.useAuth = true; form.username = "alice"; form.password = "p@ss\"\\word"
+        check("proxy form: valid SOCKS5 with credentials passes validation", form.validationError() == nil)
+        let socksData = form.renderJSON(host: "198.51.100.20", port: 1080)
+        let socksObj = socksData.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+        check("proxy form: SOCKS5 JSON has tag, endpoint, version 5, and escaped credentials",
+              socksObj?["type"] as? String == "socks" && socksObj?["tag"] as? String == "proxy"
+                && socksObj?["server"] as? String == "198.51.100.20" && socksObj?["server_port"] as? Int == 1080
+                && socksObj?["version"] as? String == "5" && socksObj?["username"] as? String == "alice"
+                && socksObj?["password"] as? String == "p@ss\"\\word")
+
+        var httpForm = ManagedProxyForm()
+        httpForm.kind = .http; httpForm.tls = true; httpForm.tlsServerName = "proxy.example.com"; httpForm.useAuth = false
+        check("proxy form: HTTP+TLS without auth passes validation", httpForm.validationError() == nil)
+        let httpData = httpForm.renderJSON(host: "198.51.100.20", port: 443)
+        let httpObj = httpData.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+        let tlsObj = httpObj?["tls"] as? [String: Any]
+        check("proxy form: HTTP+TLS JSON verifies cert (insecure=false) with SNI and omits empty auth",
+              httpObj?["type"] as? String == "http" && httpObj?["username"] == nil && httpObj?["password"] == nil
+                && tlsObj?["enabled"] as? Bool == true && tlsObj?["insecure"] as? Bool == false
+                && tlsObj?["server_name"] as? String == "proxy.example.com")
+
+        let meta = OutboundMeta.parse("type=http\ntls=1\nserver_name=proxy.example.com\nauth=1\n")
+        check("outbound meta: parses transport and auth flag", meta?.kind == .http && meta?.tls == true && meta?.serverName == "proxy.example.com" && meta?.hasAuth == true)
+        var savedForm = ManagedProxyForm.fromInstalled(meta: meta, managedFileExists: true)
+        check("proxy form: leaving saved credentials empty uses non-secret update plan",
+              savedForm.installPlan(host: "198.51.100.20", port: "8443") == .updateNonSecret(kind: .http, tls: true, serverName: "proxy.example.com"))
+        savedForm.username = "onlyuser"
+        check("proxy form: entering only username without password is rejected", savedForm.validationError() != nil)
         check("built-in TUN: off by default", !TunConfig.parse(c.render()).builtinTun)
         let lf = LeakOutput("PASS a\nUNCONFIRMED=ipv4 udp\nRESULT=pass\n")
         check("leak test: LF line breaks too", lf.unconfirmed == ["ipv4", "udp"] && lf.lines == ["PASS a"])
