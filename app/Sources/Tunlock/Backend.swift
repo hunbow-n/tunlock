@@ -608,6 +608,8 @@ struct TunConfig: Equatable {
     var jumpPort = "22"
     var bypassNets: [String] = []
     var bypassDNS: [DNSRule] = []
+    /// ALLOW_AWDL: nearby Apple devices (wireless Continuity Camera) over awdl0.
+    var allowAWDL = false
     var tunAddr = ""
     var tunMask = ""
     var expectedEgress = ""
@@ -677,7 +679,7 @@ struct TunConfig: Equatable {
 
     static let modeledKeys: Set<String> = [
         "UPSTREAM", "PROXY_HOST", "PROXY_PORT", "VPS_IP", "SSH_USER", "SSH_PORT", "SSH_IDENTITY", "SSH_FORWARD",
-        "JUMP_HOST", "JUMP_USER", "JUMP_PORT", "BYPASS_NETS", "BYPASS_DNS", "TUN_ADDR", "TUN_MASK", "TUN_SERVICE", "TUN_ENGINE", "SINGBOX_OUTBOUND",
+        "JUMP_HOST", "JUMP_USER", "JUMP_PORT", "BYPASS_NETS", "BYPASS_DNS", "ALLOW_AWDL", "TUN_ADDR", "TUN_MASK", "TUN_SERVICE", "TUN_ENGINE", "SINGBOX_OUTBOUND",
         "EXPECTED_EGRESS", "EXPECTED_COUNTRY", "PROBE_INTERVAL",
     ]
 
@@ -754,6 +756,7 @@ struct TunConfig: Equatable {
         if !bypassNets.isEmpty { lines.append("BYPASS_NETS=\"\(bypassNets.joined(separator: " "))\"") }
         let dns = bypassDNS.filter { !$0.domain.isEmpty && !$0.server.isEmpty }
         if !dns.isEmpty { lines.append("BYPASS_DNS=\"\(dns.map { "\($0.domain)=\($0.server)" }.joined(separator: " "))\"") }
+        if allowAWDL { lines.append("ALLOW_AWDL=yes") }
         if cascade {
             lines.append("JUMP_HOST=\(clean(jumpHost))")
             lines.append("JUMP_USER=\(jumpUser.isEmpty ? sshUser : jumpUser)")
@@ -779,6 +782,7 @@ struct TunConfig: Equatable {
         if !bypassNets.isEmpty { lines.append("BYPASS_NETS=\"\(bypassNets.joined(separator: " "))\"") }
         let dns = bypassDNS.filter { !$0.domain.isEmpty && !$0.server.isEmpty }
         if !dns.isEmpty { lines.append("BYPASS_DNS=\"\(dns.map { "\($0.domain)=\($0.server)" }.joined(separator: " "))\"") }
+        if allowAWDL { lines.append("ALLOW_AWDL=yes") }
         if !expectedEgress.isEmpty, expectedEgress != proxyHost { lines.append("EXPECTED_EGRESS=\(clean(expectedEgress))") }
         if !countryToWrite.isEmpty { lines.append("EXPECTED_COUNTRY=\(countryToWrite)") }
         lines += extraLines
@@ -822,6 +826,7 @@ struct TunConfig: Equatable {
         let pinnedAny = c.expectedEgress == "any"
         c.exitMode = pinnedAny ? .country : (c.expectedCountry.isEmpty ? .ip : .both)
         if pinnedAny { c.expectedEgress = "any" }
+        c.allowAWDL = values["ALLOW_AWDL"] == "yes"
         c.bypassNets = (values["BYPASS_NETS"] ?? "").split(separator: " ").map(String.init)
         c.bypassDNS = (values["BYPASS_DNS"] ?? "").split(separator: " ").compactMap { item in
             let p = item.split(separator: "=", maxSplits: 1).map(String.init)

@@ -671,6 +671,9 @@ struct SettingsView: View {
                 config.bypassDNS.append(DNSRule(domain: "", server: ""))
             }
             .buttonStyle(.link)
+            Toggle(L("Allow nearby Apple devices (AWDL)", "Разрешить устройства Apple рядом (AWDL)"), isOn: $config.allowAWDL)
+                .help(L("For wireless Continuity Camera and other nearby Apple services. Allows local IPv6 on Apple's peer-to-peer Wi-Fi only while the tunnel is verified.",
+                        "Для беспроводной камеры iPhone (Continuity Camera) и других сервисов Apple рядом. Разрешает локальный IPv6 в одноранговом Wi‑Fi Apple только при проверенном туннеле."))
         } header: {
             Text(L("Exceptions: around the tunnel", "Исключения: мимо туннеля"))
         } footer: {

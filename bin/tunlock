@@ -48,7 +48,7 @@ is_port() { [[ $1 =~ ^[0-9]{1,5}$ ]] && (( $1 >= 1 && $1 <= 65535 )); }
 
 # ---------------------------------------------------------------- config
 
-CONFIG_KEYS='UPSTREAM PROXY_HOST PROXY_PORT VPS_IP SSH_HOST SSH_PORT SSH_USER SSH_IDENTITY SSH_FORWARD JUMP_HOST JUMP_USER JUMP_PORT BYPASS_NETS BYPASS_DNS AI_NETS TUN_ADDR TUN_MASK TUN_SERVICE TUN_ENGINE SINGBOX_OUTBOUND EXPECTED_EGRESS EXPECTED_COUNTRY PROBE_URL PROBE_INTERVAL PF_ANCHOR RUN_LOCALE RUN_TIMEZONE RUN_BY_COUNTRY RUN_COUNTRY_LOCALES RUN_COUNTRY_TIMEZONES RUN_LOCALE_MODE RUN_TIMEZONE_MODE'
+CONFIG_KEYS='UPSTREAM PROXY_HOST PROXY_PORT VPS_IP SSH_HOST SSH_PORT SSH_USER SSH_IDENTITY SSH_FORWARD JUMP_HOST JUMP_USER JUMP_PORT BYPASS_NETS BYPASS_DNS ALLOW_AWDL AI_NETS TUN_ADDR TUN_MASK TUN_SERVICE TUN_ENGINE SINGBOX_OUTBOUND EXPECTED_EGRESS EXPECTED_COUNTRY PROBE_URL PROBE_INTERVAL PF_ANCHOR RUN_LOCALE RUN_TIMEZONE RUN_BY_COUNTRY RUN_COUNTRY_LOCALES RUN_COUNTRY_TIMEZONES RUN_LOCALE_MODE RUN_TIMEZONE_MODE'
 
 # Parse KEY=value lines without sourcing: the guard runs as root.
 load_config() {
@@ -123,6 +123,7 @@ load_config() {
 # Settings shared by both upstreams.
 parse_common() {
   parse_bypass
+  [[ -z $ALLOW_AWDL || $ALLOW_AWDL == yes || $ALLOW_AWDL == no ]] || die "ALLOW_AWDL must be yes or no"
   parse_ai_nets
   # Name of the TUN client's VPN service in "scutil --nc list" (e.g. Karing):
   # optional; when set, on/off also start and stop it.
@@ -524,6 +525,11 @@ render_body() {
       fi
       ;;
     open)
+      if [[ $ALLOW_AWDL == yes ]]; then
+        # Nearby devices only: link-local IPv6 over AWDL, with multicast DNS for discovery.
+        echo "pass quick on awdl0 inet6 proto { tcp udp } from fe80::/10 to fe80::/10 no state"
+        echo "pass quick on awdl0 inet6 proto udp from fe80::/10 to ff02::fb port 5353 no state"
+      fi
       echo "pass out quick on $ifc inet from $TUN_ADDR to any no state"
       echo "pass in quick on $ifc inet from any to $TUN_ADDR no state"
       ;;

@@ -37,6 +37,10 @@ SSH_FORWARD="-D 127.0.0.1:1080"
 #BYPASS_NETS="192.168.0.0/24"
 #BYPASS_DNS="corp.example=192.168.0.1"
 
+# Allow link-local IPv6 on Apple's peer-to-peer Wi-Fi interface (Continuity
+# Camera and other nearby services) while the tunnel is verified. Default: no.
+#ALLOW_AWDL=yes
+
 # AI services' own networks, closed outside the tunnel in both modes. On, no
 # exception can open them directly; off, everything else goes directly, but
 # Claude can't connect until tunlock is on again. Default: Anthropic's

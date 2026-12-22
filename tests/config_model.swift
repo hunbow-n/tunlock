@@ -28,6 +28,10 @@ enum ConfigModelTests {
         check("both: right IP + country matches", c.exitMatches(ip: "203.0.113.10", country: "NL"))
         check("both: right IP, wrong country fails", !c.exitMatches(ip: "203.0.113.10", country: "DE"))
         check("both: writes the country", c.render().contains("EXPECTED_COUNTRY=NL"))
+        check("AWDL is off unless chosen", !c.render().contains("ALLOW_AWDL"))
+        var awdl = c; awdl.allowAWDL = true
+        check("AWDL round-trips as a modeled key",
+              TunConfig.parse(awdl.render()).allowAWDL && !TunConfig.parse(awdl.render()).extras.contains { $0.key == "ALLOW_AWDL" })
 
         c.exitMode = .ip
         check("ip: a stale country is not written", !c.render().contains("EXPECTED_COUNTRY"))
