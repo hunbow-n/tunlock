@@ -1,10 +1,11 @@
 import AppKit
 import Foundation
 import IOKit.pwr_mgt
+import ServiceManagement
 import SwiftUI
 
 enum Verdict {
-    case notSetUp, notRunning, protected, blocked, direct, unprotected, switchFailed
+    case notSetUp, starting, notRunning, protected, blocked, direct, unprotected, switchFailed
 
     var symbol: String {
         switch self {
@@ -12,6 +13,7 @@ enum Verdict {
         case .blocked: return "exclamationmark.shield.fill"
         case .direct: return "shield.slash"
         case .notSetUp: return "shield"
+        case .starting: return "hourglass"
         case .notRunning, .unprotected, .switchFailed: return "exclamationmark.triangle.fill"
         }
     }
@@ -21,7 +23,7 @@ enum Verdict {
         case .protected: return .green
         case .blocked: return .orange
         case .direct: return .secondary
-        case .notSetUp: return .secondary
+        case .notSetUp, .starting: return .secondary
         case .notRunning, .unprotected, .switchFailed: return .red
         }
     }
@@ -32,6 +34,7 @@ enum Verdict {
         case .blocked: return L("Internet blocked", "Интернет заблокирован")
         case .direct: return L("Off", "Выключено")
         case .notSetUp: return L("Not set up", "Не настроено")
+        case .starting: return L("Starting the service", "Запуск службы")
         case .notRunning: return L("Service not running", "Служба не работает")
         case .unprotected: return L("Protection failed", "Защита не действует")
         case .switchFailed: return L("Switch failed", "Сбой переключения")
@@ -52,9 +55,12 @@ enum Verdict {
         case .notSetUp:
             return L("Enter your server once, and Tunlock does the rest.",
                      "Один раз укажите сервер, остальное Tunlock сделает сам.")
+        case .starting:
+            return L("Tunlock is checking its background service and starts it if it is not running.",
+                     "Tunlock проверяет фоновую службу и запускает её, если она не работает.")
         case .notRunning:
-            return L("The background guard does not answer. Open Settings and press Save and apply.",
-                     "Фоновая служба не отвечает. Откройте настройки и нажмите «Сохранить и применить».")
+            return L("The background service is not running, so protection cannot be turned on. Press Start service below.",
+                     "Фоновая служба не работает, поэтому защиту не включить. Нажмите «Запустить службу» ниже.")
         case .unprotected:
             return L("Protected mode is on, but Tunlock's firewall rules are not the ones deciding.",
                      "Защищённый режим включён, но решают не правила Tunlock.")
@@ -146,6 +152,15 @@ final class StatusModel: ObservableObject {
     /// The pending agent draft (its text doubles as its version), if any.
     @Published private(set) var draftID: String?
     private var initialized = false
+    /// A guard that has not written its state yet is "starting" for the
+    /// first seconds after launch, then the app starts it itself once.
+    private let launchedAt = Date()
+    private var startAttempted = false
+    @Published private(set) var startingService = false
+    /// macOS keeps Tunlock's launchd jobs switched off in Login Items: they do
+    /// not start after a restart, even though a manual start still works.
+    @Published private(set) var backgroundBlocked = false
+    private var backgroundCheckedAt = Date.distantPast
 
     private init() {
         refresh()
@@ -173,6 +188,14 @@ final class StatusModel: ObservableObject {
         if mode != "protected", offPrompt != nil { cancelOff() }
         let updated = TimeInterval(s["updated"] ?? "") ?? 0
         stale = Date().timeIntervalSince1970 - updated > 10
+        if installed, stale || Date().timeIntervalSince(backgroundCheckedAt) > 30 {
+            backgroundCheckedAt = Date()
+            let blocked = Self.launchdJobsDisallowed()
+            if blocked != backgroundBlocked { backgroundBlocked = blocked }
+        } else if !installed, backgroundBlocked {
+            backgroundBlocked = false
+        }
+        if installed, stale, !isAutoUpdating, !startAttempted, Date().timeIntervalSince(launchedAt) >= 6 { startService() }
         // Tunnel traffic when there is a tunnel, otherwise the main connection.
         let iface = (s["tun"].flatMap { $0.isEmpty ? nil : $0 }) ?? primaryInterface()
         if iface != rateInterface { totalDown = 0; totalUp = 0 }
@@ -238,7 +261,7 @@ final class StatusModel: ObservableObject {
 
     var verdict: Verdict {
         if !installed { return .notSetUp }
-        if stale { return .notRunning }
+        if stale { return startingService || isAutoUpdating || (!startAttempted && Date().timeIntervalSince(launchedAt) < 6) ? .starting : .notRunning }
         if state["mode"] == "direct" { return (state["error"] ?? "").isEmpty ? .direct : .switchFailed }
         let rules = Int(state["pf_rules"] ?? "") ?? 0
         if state["pf_enabled"] == "1", state["pf_reachable"] == "1", rules > 0, (state["error"] ?? "").isEmpty,
@@ -365,9 +388,14 @@ final class StatusModel: ObservableObject {
     // MARK: actions
 
     func setMode(_ protected: Bool) {
+        if protected, verdict == .starting {
+            message = L("The background service is starting. Try again in a few seconds.",
+                        "Фоновая служба запускается. Повторите через несколько секунд.")
+            return
+        }
         if protected, verdict == .notRunning {
-            message = L("The background service is not running. Open Settings and press Save and apply.",
-                        "Фоновая служба не запущена. Откройте настройки и нажмите «Сохранить и применить».")
+            message = L("The background service is not running. Press Start service.",
+                        "Фоновая служба не запущена. Нажмите «Запустить службу».")
             return
         }
         if !protected {
@@ -459,6 +487,60 @@ final class StatusModel: ObservableObject {
             testOutput = r.output
             Windows.shared.showLeakTest()
         }
+    }
+
+    /// The service is installed but launchd has not loaded it (a reboot that
+    /// lost it, an interrupted install): start it instead of sending the
+    /// user to Save and apply. `tunlock start` never reloads a running guard.
+    /// Tried once per launch; a cancelled password prompt leaves "not running".
+    private func startService() {
+        startAttempted = true
+        startServiceNow()
+    }
+
+    /// Start service in the menu: the same start, on the user's request.
+    func startServiceNow() {
+        guard busy == nil else { return }
+        startingService = true
+        busy = L("Starting the background service…", "Запускаю фоновую службу…")
+        // A backend older than the app (right after an app update) has no
+        // `start`: load its guard job directly, as `start` would.
+        let legacy = needsUpdate
+        Task {
+            await startSSHKeeper()
+            let r = legacy
+                ? await runAsAdmin("/bin/launchctl print system/tunlock.guard >/dev/null 2>&1"
+                                   + " || /bin/launchctl bootstrap system /Library/LaunchDaemons/tunlock.guard.plist")
+                : await runCLIAsRoot("start")
+            busy = nil
+            startingService = false
+            if !r.ok && !r.cancelled {
+                message = r.output.split(separator: "\n").last { $0.hasPrefix("tunlock:") }.map(String.init)
+                    ?? r.output.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            refresh()
+        }
+    }
+
+    /// Whether macOS has switched Tunlock's background items off in System
+    /// Settings > General > Login Items & Extensions. They are listed there
+    /// as "bash", the program the launchd jobs run.
+    nonisolated static func launchdJobsDisallowed() -> Bool {
+        ["/Library/LaunchDaemons/tunlock.guard.plist", "/Library/LaunchDaemons/tunlock.tun.plist"].contains { path in
+            FileManager.default.fileExists(atPath: path)
+                && SMAppService.statusForLegacyPlist(at: URL(fileURLWithPath: path)) == .requiresApproval
+        }
+    }
+
+    func openLoginItems() { SMAppService.openSystemSettingsLoginItems() }
+
+    /// The SSH keeper is the user's own LaunchAgent: no password needed.
+    private func startSSHKeeper() async {
+        let agent = NSHomeDirectory() + "/Library/LaunchAgents/tunlock.ssh.plist"
+        guard FileManager.default.fileExists(atPath: agent) else { return }
+        let domain = "gui/\(getuid())"
+        if await run("/bin/launchctl", ["print", domain + "/tunlock.ssh"]).ok { return }
+        _ = await run("/bin/launchctl", ["bootstrap", domain, agent])
     }
 
     /// Writes the config as root and (re)installs the bundled backend.

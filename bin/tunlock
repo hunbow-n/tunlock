@@ -1921,6 +1921,30 @@ request_mode() { # mode limit
 
 wait_limit() { [[ -n ${TUNLOCK_TEST_PATH:-} ]] && echo "${TUNLOCK_TEST_WAIT:-3}" || echo "$1"; }
 
+# Starts an installed guard that launchd has not loaded (a reboot that lost
+# it, an interrupted install, a manual bootout), so the app can bring the
+# service back on launch instead of sending the user to Save and apply.
+# A loaded guard is never reloaded: its rules and mode stay as they are.
+cmd_start() {
+  elevate start "$@"
+  local plist=/Library/LaunchDaemons/$GUARD_LABEL.plist i limit
+  [[ -z ${TUNLOCK_TEST_PATH:-} ]] || plist=${TUNLOCK_TEST_GUARD_PLIST:-$plist}
+  limit=$(wait_limit 20)
+  if guard_running; then
+    echo "The guard is already running."
+  else
+    [[ -r $plist ]] || die "the guard is not installed: open Tunlock settings and press Save and apply"
+    echo "Starting the guard..."
+    launchctl bootstrap system "$plist" \
+      || die "launchd did not start the guard; open Tunlock settings and press Save and apply"
+  fi
+  for (( i = 0; i < limit; i++ )); do
+    [[ $(compute_verdict) != unknown ]] && { cmd_status || true; return 0; }
+    sleep 1
+  done
+  die "the guard was started but reports no state; see /var/log/tunlock.log"
+}
+
 # Exit 0 only when the guard answered this request with a confirmed
 # protected or blocked state.
 cmd_protect() {
@@ -2839,6 +2863,8 @@ tunlock $VERSION: SSH tunnel keeper with a pf kill switch for macOS
   tunlock on          protect: rules first, then SSH and the TUN client; fails closed
   tunlock off         everything off: no rules, SSH port freed, TUN client stopped;
                       asks first while AI clients run (--force: don't ask)
+  tunlock start       start the installed guard if launchd has not loaded it;
+                      a running guard is left as it is
   tunlock ai-clients  running AI clients that would reconnect directly once off
                       (protect / direct are the same commands)
   tunlock status      SSH, verified egress IP and pf state  [--porcelain]
@@ -2863,6 +2889,7 @@ main() {
   local cmd=${1:-}
   shift || true
   case $cmd in
+    start) cmd_start "$@" ;;
     protect | on) cmd_protect "$@" ;;
     direct | off) cmd_direct "$@" ;;
     status) cmd_status "$@" ;;

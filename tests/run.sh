@@ -926,6 +926,15 @@ fake_guard protected failed 1;    expect_eq "protect fails when no phase is conf
 fake_guard protected open 1;      expect_eq "protect succeeds when the guard confirms protected" "$(cli protect)" "0"; done_guard
 fake_guard protected block 1;     expect_eq "protect succeeds when the guard confirms blocked" "$(cli protect)" "0"; done_guard
 fake_guard direct direct 1;       expect_eq "direct succeeds when the guard confirms direct" "$(cli direct)" "0"; done_guard
+fake_guard protected block 1 "" 0
+expect_eq "start: a running guard is left alone" \
+  "$(cli start) $([[ -e $STUB/launchctl.log ]] && grep -c bootstrap "$STUB/launchctl.log" || echo 0)" "0 0"; done_guard
+fake_guard protected block 1 "" 0; touch "$STUB/guard.plist"
+expect_eq "start: a guard launchd lost is bootstrapped from its plist" \
+  "$(TUNLOCK_TEST_NO_GUARD=1 TUNLOCK_TEST_GUARD_PLIST=$STUB/guard.plist cli start) $(grep -c "^bootstrap system $STUB/guard.plist" "$STUB/launchctl.log")" "0 1"; done_guard
+fake_guard protected block 1 "" 0
+expect_eq "start: without an installed guard it fails and loads nothing" \
+  "$(TUNLOCK_TEST_NO_GUARD=1 TUNLOCK_TEST_GUARD_PLIST=$STUB/missing.plist cli start) $([[ -e $STUB/launchctl.log ]] && echo touched || echo untouched)" "1 untouched"; done_guard
 STUB=$(mktemp -d); mkdir -p "$STUB/db" "$STUB/run"; echo 4242 > "$STUB/run/token"
 echo 'block drop quick all label "tunlock-x"' > "$STUB/anchor"; touch "$STUB/flush_fail"
 expect_eq "direct without a guard fails when pf keeps the rules, and keeps the token" \
