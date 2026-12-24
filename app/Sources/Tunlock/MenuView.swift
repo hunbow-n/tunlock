@@ -43,6 +43,8 @@ struct MenuView: View {
         let v = model.verdict
         return VStack(alignment: .leading, spacing: 12) {
             header(v)
+            serviceUpdateCard
+            postUpdateSettingsCard
             if model.mode == "protected", model.exitIsForeign { foreignExitCard }
             if model.mode == "protected", model.reason == "proxy_auth" { proxyAuthCard }
             if v == .notSetUp {
@@ -146,6 +148,106 @@ struct MenuView: View {
         .padding(Shape.cardPadding)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Shape.card().fill(Color.orange.opacity(0.12)))
+    }
+
+    /// Background service auto-update status or manual update card (#103).
+    @ViewBuilder
+    private var serviceUpdateCard: some View {
+        switch model.serviceUpdate {
+        case .upToDate:
+            EmptyView()
+        case .updating(let target):
+            HStack(spacing: 10) {
+                ProgressView().controlSize(.small)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(L("Updating background service…", "Обновляю фоновую службу…"))
+                        .font(.callout.weight(.medium))
+                    Text(L("Installing verified service \(target) in the background.",
+                           "Ставится проверенная служба \(target) в фоне."))
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .padding(Shape.cardPadding)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Shape.card().fill(Color.accentColor.opacity(0.10)))
+        case .manualUpdate(let installed, let bundled, let reason, let detail):
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(alignment: .top, spacing: 10) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(L("Update service", "Обновить службу")).font(.callout.weight(.medium))
+                        Text(L("Installed \(installed), app has \(bundled). ", "Установлена \(installed), в приложении \(bundled). ")
+                             + serviceUpdateReasonText(reason, detail: detail))
+                            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer(minLength: 4)
+                    Button(L("Update", "Обновить")) { model.updateServiceManually() }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                        .disabled(model.busy != nil)
+                }
+                if let err = model.serviceUpdateError {
+                    Text(err.text).font(.caption).foregroundStyle(.red).textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .padding(Shape.cardPadding)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Shape.card().fill(Color.orange.opacity(0.12)))
+        case .downgrade(let installed, let bundled):
+            VStack(alignment: .leading, spacing: 2) {
+                Text(L("Newer service is already installed", "Уже установлена более новая служба"))
+                    .font(.callout.weight(.medium))
+                Text(L("Installed service is \(installed), this app carries \(bundled). Automatic downgrade is disabled.",
+                       "Установлена служба \(installed), в приложении \(bundled). Автоматическое понижение версии отключено."))
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(Shape.cardPadding)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Shape.card().fill(Color.secondary.opacity(0.12)))
+        }
+    }
+
+    /// Post-update settings warning (#97, merged into #103).
+    @ViewBuilder
+    private var postUpdateSettingsCard: some View {
+        switch model.postUpdateSettingsAction {
+        case .none:
+            EmptyView()
+        case .fixSettings(let reason, let detail):
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(alignment: .top, spacing: 10) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(L("Settings need attention", "Настройки требуют внимания"))
+                            .font(.callout.weight(.medium))
+                        Text(detail.isEmpty ? reason : reason + " " + detail)
+                            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer(minLength: 4)
+                    Button(L("Settings…", "Настройки…")) { Windows.shared.showSettings(tab: .connection) }
+                        .controlSize(.small)
+                        .disabled(model.busy != nil)
+                }
+            }
+            .padding(Shape.cardPadding)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Shape.card().fill(Color.orange.opacity(0.12)))
+        case .reapplySettings(let reason):
+            HStack(alignment: .top, spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(L("Apply updated settings", "Применить обновлённые настройки"))
+                        .font(.callout.weight(.medium))
+                    Text(reason)
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 4)
+                Button(L("Open…", "Открыть…")) { Windows.shared.showSettings(tab: .general) }
+                    .controlSize(.small)
+                    .disabled(model.busy != nil)
+            }
+            .padding(Shape.cardPadding)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Shape.card().fill(Color.orange.opacity(0.12)))
+        }
     }
 
     /// The proxy rejected credentials: offer a direct jump to the form (#76).

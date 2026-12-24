@@ -26,6 +26,13 @@ AI_APPS=${TUNLOCK_AI_APPS:-"claude Claude codex ChatGPT Cursor agy gemini antigr
 GUARD_LABEL=tunlock.guard
 SSH_LABEL=tunlock.ssh
 TUN_LABEL=tunlock.tun  # the built-in sing-box TUN (TUN_ENGINE=sing-box)
+AUTOUPDATE_LABEL=tunlock.autoupdate
+APP_BACKEND_DIR=/Applications/Tunlock.app/Contents/Resources/backend
+UPDATE_CHECK_INTERVAL=60
+if [[ -n ${TUNLOCK_TEST_PATH:-} && $EUID != 0 ]]; then
+  APP_BACKEND_DIR=${TUNLOCK_APP_BACKEND:-$APP_BACKEND_DIR}
+  UPDATE_CHECK_INTERVAL=${TUNLOCK_UPDATE_INTERVAL:-$UPDATE_CHECK_INTERVAL}
+fi
 TICK=2
 # Checks in a row a verified exit may miss before the tunnel closes.
 EGRESS_MISS_LIMIT=3
@@ -1351,6 +1358,7 @@ guard_init() {
   G_ENTRY=unknown G_ENTRY_AT=0 G_SLEEPING=0 G_WARNING='' G_PHYS='' G_NET='' G_EGRESS_COUNTRY='' G_ACK_NEXT='' G_CONFLICT=''
   G_SVC_AT=0 G_SVC_LEFT=3 G_SVC_CHECK_AT=0 G_SVC_WARN='' G_SVC_HELD='' G_AI_CLOSED=0 G_AI_WARNED='' G_WAKE_AT=0
   G_EGRESS_MISSES=0 G_PROBE_MISSED=0 G_PROXY_AUTH=0 G_GOOD_SAVED=0 G_EXIT_IP='' G_EXIT_CC=''
+  G_UPDATE_CHECK_AT=0 G_UPDATE_RETRIES=0 G_UPDATE_RETRY_VER=''
   # tunlock-sleepwatch signals a sleep request: it cuts the pause between
   # ticks and a running exit check short, so the ack fits the helper's 5 s.
   G_SLEEP_SIGNAL=0
@@ -1496,6 +1504,257 @@ start_sleepwatch() {
   echo $! > "$RUN_DIR/sleepwatch.pid"
 }
 
+# ---- background service auto-update (#103)
+# Compares major.minor.patch numerically: prints 1 (a > b), -1 (a < b), 0 (a == b).
+semver_cmp() { # a b
+  local a=$1 b=$2 a1 a2 a3 b1 b2 b3
+  [[ $a =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]] || return 1
+  a1=${BASH_REMATCH[1]} a2=${BASH_REMATCH[2]} a3=${BASH_REMATCH[3]}
+  [[ $b =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]] || return 1
+  b1=${BASH_REMATCH[1]} b2=${BASH_REMATCH[2]} b3=${BASH_REMATCH[3]}
+  if (( 10#$a1 != 10#$b1 )); then (( 10#$a1 > 10#$b1 )) && echo 1 || echo -1; return 0; fi
+  if (( 10#$a2 != 10#$b2 )); then (( 10#$a2 > 10#$b2 )) && echo 1 || echo -1; return 0; fi
+  if (( 10#$a3 != 10#$b3 )); then (( 10#$a3 > 10#$b3 )) && echo 1 || echo -1; return 0; fi
+  echo 0
+}
+
+verify_helper_bin() {
+  if [[ -n ${TUNLOCK_TEST_PATH:-} && $EUID != 0 && -n ${TUNLOCK_VERIFY_BIN:-} ]]; then
+    echo "$TUNLOCK_VERIFY_BIN"
+  else
+    echo "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/tunlock-verify"
+  fi
+}
+
+autoupdate_status_get() { # key
+  awk -F= -v k="$1" '$1 == k { sub(/^[^=]*=/, ""); print; exit }' "$STATE_DIR/autoupdate-status" 2>/dev/null || true
+}
+
+write_autoupdate_status() { # state reason version manifest_sha256 detail
+  local tmp=$STATE_DIR/.autoupdate-status.$$
+  {
+    printf 'state=%s\n' "$1"
+    printf 'reason=%s\n' "$2"
+    printf 'version=%s\n' "$3"
+    printf 'manifest_sha256=%s\n' "$4"
+    printf 'updated=%s\n' "$(date +%s)"
+    printf 'detail=%s\n' "${5//$'\n'/ }"
+  } > "$tmp" 2>/dev/null || { rm -f "$tmp"; return 0; }
+  chmod 644 "$tmp" 2>/dev/null || true
+  mv -f "$tmp" "$STATE_DIR/autoupdate-status" 2>/dev/null || rm -f "$tmp"
+}
+
+guard_check_update() {
+  (( ! G_SLEEPING && ! G_SLEEP_SIGNAL )) || return 0
+  local now
+  now=$(date +%s)
+  if (( G_UPDATE_CHECK_AT > 0 && now - G_UPDATE_CHECK_AT < UPDATE_CHECK_INTERVAL )); then
+    return 0
+  fi
+  G_UPDATE_CHECK_AT=$now
+
+  # Never race a manual Save and apply or an already-running auto-update.
+  [[ ! -e $RUN_DIR/apply ]] || return 0
+  if [[ -e $RUN_DIR/autoupdate ]]; then
+    local started
+    started=$(awk -F= '$1 == "started" { print $2; exit }' "$RUN_DIR/autoupdate" 2>/dev/null || true)
+    if [[ $started =~ ^[0-9]+$ ]] && (( now - started < 300 )); then
+      return 0
+    fi
+    rm -f "$RUN_DIR/autoupdate" "$RUN_DIR/autoupdate.plist" 2>/dev/null || true
+  fi
+
+  [[ -d $APP_BACKEND_DIR && -f $APP_BACKEND_DIR/bin/tunlock && ! -L $APP_BACKEND_DIR/bin/tunlock ]] || return 0
+  local app_ver cmp
+  app_ver=$(awk -F= '$1 == "VERSION" { print $2; exit }' "$APP_BACKEND_DIR/bin/tunlock" 2>/dev/null || true)
+  cmp=$(semver_cmp "$app_ver" "$VERSION" 2>/dev/null) || return 0
+
+  if [[ $cmp == 0 ]]; then
+    if [[ $(autoupdate_status_get state) != updated || $(autoupdate_status_get version) != "$VERSION" ]]; then
+      rm -f "$STATE_DIR/autoupdate-status" 2>/dev/null || true
+    fi
+    G_UPDATE_RETRIES=0 G_UPDATE_RETRY_VER=''
+    return 0
+  fi
+
+  if [[ $cmp == -1 ]]; then
+    if [[ $(autoupdate_status_get reason) != downgrade || $(autoupdate_status_get version) != "$app_ver" ]]; then
+      log "auto-update: skipped $app_ver (older than installed $VERSION)"
+      write_autoupdate_status skipped downgrade "$app_ver" "" ""
+    fi
+    return 0
+  fi
+
+  # app_ver > VERSION: check whether we already recorded a terminal failure for this bundle.
+  local mhash=''
+  if [[ -f $APP_BACKEND_DIR/MANIFEST && ! -L $APP_BACKEND_DIR/MANIFEST ]]; then
+    mhash=$(shasum -a 256 < "$APP_BACKEND_DIR/MANIFEST" 2>/dev/null | awk '{ print $1 }' || true)
+  fi
+  local prev_state prev_ver prev_hash prev_reason
+  prev_state=$(autoupdate_status_get state)
+  prev_ver=$(autoupdate_status_get version)
+  prev_hash=$(autoupdate_status_get manifest_sha256)
+  prev_reason=$(autoupdate_status_get reason)
+  if [[ $prev_state == failed && $prev_ver == "$app_ver" && $prev_hash == "$mhash" ]]; then
+    if [[ -n $mhash || $prev_reason == unsigned || $prev_reason == no_key || $prev_reason == no_verifier ]]; then
+      return 0
+    fi
+  fi
+
+  local helper
+  helper=$(verify_helper_bin)
+  if [[ ! -x $helper ]]; then
+    log "auto-update: verifier helper is missing ($helper)"
+    write_autoupdate_status failed no_verifier "$app_ver" "$mhash" "verifier helper is not installed"
+    return 0
+  fi
+
+  local -a vargs=(--source "$APP_BACKEND_DIR" --staging "$STATE_DIR/staging" --installed-version "$VERSION")
+  if [[ -n ${TUNLOCK_TEST_PATH:-} && $EUID != 0 && -n ${TUNLOCK_TEST_PUBKEY:-} ]]; then
+    vargs+=(--public-key "$TUNLOCK_TEST_PUBKEY")
+  fi
+
+  local out rc=0
+  out=$("$helper" "${vargs[@]}" 2>&1) || rc=$?
+  local vreason vver vmhash
+  vreason=$(awk -F= '$1 == "reason" { print $2; exit }' <<< "$out")
+  vver=$(awk -F= '$1 == "version" { print $2; exit }' <<< "$out")
+  vmhash=$(awk -F= '$1 == "manifest_sha256" { print $2; exit }' <<< "$out")
+  [[ -n $vver ]] || vver=$app_ver
+  [[ -n $vmhash ]] || vmhash=$mhash
+
+  if (( rc != 0 )); then
+    # A bundle being copied by Finder or Sparkle may briefly have missing or
+    # half-written files: retry a few times before marking it permanently failed.
+    case $vreason in
+      file_missing | hash_mismatch | read_failed | manifest_unreadable)
+        if [[ $G_UPDATE_RETRY_VER != "$app_ver" ]]; then
+          G_UPDATE_RETRY_VER=$app_ver G_UPDATE_RETRIES=0
+        fi
+        G_UPDATE_RETRIES=$((G_UPDATE_RETRIES + 1))
+        if (( G_UPDATE_RETRIES < 3 )); then
+          log "auto-update: verification for $vver failed ($vreason), retrying shortly"
+          G_UPDATE_CHECK_AT=$((now - UPDATE_CHECK_INTERVAL + 15))
+          return 0
+        fi
+        ;;
+    esac
+    G_UPDATE_RETRIES=0 G_UPDATE_RETRY_VER=''
+    log "auto-update: rejected $vver (${vreason:-verify_failed})"
+    write_autoupdate_status failed "${vreason:-verify_failed}" "$vver" "$vmhash" ""
+    return 0
+  fi
+
+  G_UPDATE_RETRIES=0 G_UPDATE_RETRY_VER=''
+  local cli plist_path=$RUN_DIR/autoupdate.plist
+  cli=$(readlink -f "${BASH_SOURCE[0]}")
+  {
+    printf 'state=updating\nversion=%s\nmanifest_sha256=%s\nstarted=%s\n' "$vver" "$vmhash" "$now"
+  } > "$RUN_DIR/autoupdate.tmp" && chmod 644 "$RUN_DIR/autoupdate.tmp" && mv -f "$RUN_DIR/autoupdate.tmp" "$RUN_DIR/autoupdate"
+
+  cat > "$plist_path.tmp" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>$AUTOUPDATE_LABEL</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/bin/bash</string>
+		<string>$cli</string>
+		<string>autoupdate-apply</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<false/>
+	<key>StandardOutPath</key>
+	<string>/var/log/tunlock.log</string>
+	<key>StandardErrorPath</key>
+	<string>/var/log/tunlock.log</string>
+</dict>
+</plist>
+PLIST
+  chmod 644 "$plist_path.tmp"
+  mv -f "$plist_path.tmp" "$plist_path"
+
+  local n=0
+  launchctl bootout "system/$AUTOUPDATE_LABEL" 2>/dev/null || true
+  while launchctl print "system/$AUTOUPDATE_LABEL" >/dev/null 2>&1 && (( n++ < 30 )); do sleep 0.1; done
+  if launchctl bootstrap system "$plist_path" 2>/dev/null; then
+    log "auto-update: verified $vver, starting installer"
+  else
+    rm -rf "$STATE_DIR/staging" "$RUN_DIR/autoupdate" "$plist_path" 2>/dev/null || true
+    log "auto-update: could not start launchd job for $vver"
+    write_autoupdate_status failed launch_failed "$vver" "$vmhash" "could not start $AUTOUPDATE_LABEL"
+  fi
+}
+
+cmd_autoupdate_apply() {
+  require_root
+  local staging=$STATE_DIR/staging
+  local ver mh
+  ver=$(awk -F= '$1 == "version" { print $2; exit }' "$RUN_DIR/autoupdate" 2>/dev/null || true)
+  mh=$(awk -F= '$1 == "manifest_sha256" { print $2; exit }' "$RUN_DIR/autoupdate" 2>/dev/null || true)
+
+  cleanup_autoupdate() {
+    rm -rf "$STATE_DIR/staging" "$RUN_DIR/autoupdate" "$RUN_DIR/autoupdate.plist" 2>/dev/null || true
+  }
+  trap cleanup_autoupdate EXIT
+
+  if [[ ! -f $staging/install.sh || -L $staging/install.sh ]]; then
+    log "auto-update: staged installer is missing"
+    write_autoupdate_status failed staging_missing "${ver:-unknown}" "$mh" "staged install.sh is missing"
+    exit 1
+  fi
+
+  local user_name='' sudoers=0 confirm_off=0
+  if [[ -f $STATE_DIR/install.env && ! -L $STATE_DIR/install.env ]]; then
+    user_name=$(awk -F= '$1 == "USER_NAME" { print $2; exit }' "$STATE_DIR/install.env" 2>/dev/null || true)
+    sudoers=$(awk -F= '$1 == "SUDOERS" { print $2; exit }' "$STATE_DIR/install.env" 2>/dev/null || echo 0)
+    confirm_off=$(awk -F= '$1 == "CONFIRM_OFF" { print $2; exit }' "$STATE_DIR/install.env" 2>/dev/null || echo 0)
+  else
+    [[ ! -e /etc/sudoers.d/tunlock ]] || sudoers=1
+    [[ ! -e $STATE_DIR/confirm-off ]] || confirm_off=1
+    if [[ -r /etc/sudoers.d/tunlock ]]; then
+      user_name=$(awk 'NR == 1 { print $1 }' /etc/sudoers.d/tunlock 2>/dev/null || true)
+    fi
+    if [[ -z $user_name ]]; then
+      local cuid
+      cuid=$(stat -f %u /dev/console 2>/dev/null || true)
+      if [[ $cuid =~ ^[0-9]+$ ]] && (( cuid >= 500 )); then
+        user_name=$(id -un "$cuid" 2>/dev/null || true)
+      fi
+    fi
+  fi
+
+  if [[ ! $user_name =~ ^[A-Za-z_][A-Za-z0-9._-]*$ || $user_name == root ]]; then
+    log "auto-update: cannot determine non-root user for $ver"
+    write_autoupdate_status failed no_user "${ver:-unknown}" "$mh" "cannot determine install user"
+    exit 1
+  fi
+
+  local -a iargs=(--user "$user_name")
+  [[ $sudoers == 1 ]] && iargs+=(--sudoers)
+  [[ $confirm_off == 1 ]] && iargs+=(--confirm-off)
+
+  local out rc=0
+  out=$(/bin/bash "$staging/install.sh" "${iargs[@]}" 2>&1) || rc=$?
+  if (( rc == 0 )); then
+    log "auto-update: installed $ver"
+    write_autoupdate_status updated ok "$ver" "$mh" ""
+    return 0
+  fi
+
+  local detail
+  detail=$(grep -E '^(install|tunlock):' <<< "$out" | tail -1 || true)
+  [[ -n $detail ]] || detail=$(tail -1 <<< "$out" || true)
+  log "auto-update: installer failed for $ver: $detail"
+  write_autoupdate_status failed install_failed "$ver" "$mh" "$detail"
+  exit 1
+}
+
 cmd_guard() {
   require_root
   load_config
@@ -1509,6 +1768,7 @@ cmd_guard() {
     guard_tick
     write_state
     checks_answer
+    guard_check_update
     # A sleep request during the tick: answer it now, not after the pause.
     (( G_SLEEP_SIGNAL )) && continue
     sleep "$TICK" &
@@ -2605,6 +2865,7 @@ main() {
     test) cmd_test "$@" ;;
     doctor) cmd_doctor "$@" ;;
     guard) cmd_guard ;;
+    autoupdate-apply) cmd_autoupdate_apply ;;
     cleanup) cmd_cleanup ;;
     conflicts)  # pf rules that decide before tunlock's anchor; exit 1 if any
       require_root; load_config
@@ -2614,7 +2875,7 @@ main() {
       test_only
       load_config; guard_init
       for (( n = 0; n < ${1:-1}; n++ )); do
-        G_SLEEP_SIGNAL=0; guard_tick; write_state; checks_answer
+        G_SLEEP_SIGNAL=0; guard_tick; write_state; checks_answer; guard_check_update
         [[ -z ${TUNLOCK_TEST_BETWEEN:-} ]] || "$TUNLOCK_TEST_BETWEEN" "$n"
       done ;;
     _sync-resolvers) test_only; load_config; G_WARNING=''; sync_resolvers; echo "warning=$G_WARNING" ;;  # tests

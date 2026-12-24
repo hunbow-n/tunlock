@@ -35,7 +35,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Updater.shared.start()
         HopNames.dropLegacy()
         let model = StatusModel.shared
-        if !model.installed || model.draftID != nil || model.needsUpdate { Windows.shared.showSettings() }
+        if model.shouldOpenSettingsOnLaunch { Windows.shared.showSettings() }
         if Notifier.enabled { Notifier.requestPermission() }
     }
 }

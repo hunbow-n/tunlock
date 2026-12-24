@@ -13,6 +13,10 @@ enum Paths {
     static let state = ProcessInfo.processInfo.environment["TUNLOCK_UI_STATE"] ?? "/var/run/tunlock/state"
     /// Written by install.sh --verify while it checks the exit (#22).
     static let apply = "/var/run/tunlock/apply"
+    /// Written by the guard while an automatic service update is running (#103).
+    static let autoupdateLive = ProcessInfo.processInfo.environment["TUNLOCK_UI_AUTOUPDATE_LIVE"] ?? "/var/run/tunlock/autoupdate"
+    /// Written by the guard/updater with the last automatic update outcome (#103).
+    static let autoupdateStatus = ProcessInfo.processInfo.environment["TUNLOCK_UI_AUTOUPDATE_STATUS"] ?? "/var/db/tunlock/autoupdate-status"
     static let daemon = ProcessInfo.processInfo.environment["TUNLOCK_UI_DAEMON"] ?? "/Library/LaunchDaemons/tunlock.guard.plist"
     static let sudoers = "/etc/sudoers.d/tunlock"
     /// Root-owned: off asks for the Mac password even with the sudoers entry (install.sh --confirm-off).
@@ -21,6 +25,8 @@ enum Paths {
     static var sshLog: String { NSHomeDirectory() + "/Library/Logs/tunlock-ssh.log" }
     static var bundled: String { (Bundle.main.resourcePath ?? "") + "/backend" }
     static var bundledCLI: String { bundled + "/bin/tunlock" }
+    static var bundledManifest: String { bundled + "/MANIFEST" }
+    static var bundledManifestSig: String { bundled + "/MANIFEST.sig" }
     /// Where an AI agent's proposed config waits for the user (see MCP.swift).
     static var draftDir: String { NSHomeDirectory() + "/Library/Application Support/Tunlock" }
     /// What the user confirmed before off; the CLI checks it again as root.
@@ -267,6 +273,136 @@ func backendVersion(atPath path: String) -> String? {
         return String(line.dropFirst("VERSION=".count))
     }
     return nil
+}
+
+/// Numeric major.minor.patch comparison: -1 (lhs < rhs), 0 (equal), 1 (lhs > rhs), nil if invalid.
+func compareSemVer(_ lhs: String, _ rhs: String) -> Int? {
+    func parse(_ s: String) -> (Int, Int, Int)? {
+        let parts = s.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count == 3,
+              parts.allSatisfy({ !$0.isEmpty && $0.allSatisfy(\.isASCII) && $0.allSatisfy(\.isNumber) }),
+              let a = Int(parts[0]), let b = Int(parts[1]), let c = Int(parts[2]) else { return nil }
+        return (a, b, c)
+    }
+    guard let l = parse(lhs), let r = parse(rhs) else { return nil }
+    if l.0 != r.0 { return l.0 < r.0 ? -1 : 1 }
+    if l.1 != r.1 { return l.1 < r.1 ? -1 : 1 }
+    if l.2 != r.2 { return l.2 < r.2 ? -1 : 1 }
+    return 0
+}
+
+/// Background service update state (#103).
+enum ServiceUpdateState: Equatable {
+    case upToDate
+    case updating(targetVersion: String)
+    case manualUpdate(installed: String, bundled: String, reason: String, detail: String)
+    case downgrade(installed: String, bundled: String)
+}
+
+/// Post-update settings action needed by the user (#97, merged into #103).
+enum PostUpdateSettingsAction: Equatable {
+    case none
+    case fixSettings(reason: String, detail: String)
+    case reapplySettings(reason: String)
+}
+
+func evaluateServiceUpdate(
+    installed: Bool,
+    installedVersion: String?,
+    bundledVersion: String?,
+    bundleSigned: Bool,
+    appInApplications: Bool,
+    hasVerifierInstalled: Bool,
+    liveStatus: [String: String],
+    persistedStatus: [String: String]
+) -> ServiceUpdateState {
+    guard installed, let inst = installedVersion, let bund = bundledVersion,
+          let cmp = compareSemVer(bund, inst) else {
+        return .upToDate
+    }
+    if cmp == 0 { return .upToDate }
+    if cmp < 0 { return .downgrade(installed: inst, bundled: bund) }
+
+    // Bundled version is strictly newer than installed.
+    if liveStatus["state"] == "updating" {
+        return .updating(targetVersion: liveStatus["version"].flatMap { $0.isEmpty ? nil : $0 } ?? bund)
+    }
+    if persistedStatus["state"] == "failed",
+       persistedStatus["version"] == bund {
+        return .manualUpdate(installed: inst, bundled: bund,
+                             reason: persistedStatus["reason"] ?? "verify_failed",
+                             detail: persistedStatus["detail"] ?? "")
+    }
+    if !bundleSigned {
+        return .manualUpdate(installed: inst, bundled: bund, reason: "unsigned", detail: "")
+    }
+    if !appInApplications {
+        return .manualUpdate(installed: inst, bundled: bund, reason: "not_in_applications", detail: "")
+    }
+    if !hasVerifierInstalled {
+        return .manualUpdate(installed: inst, bundled: bund, reason: "no_verifier", detail: "")
+    }
+    // Signed release in /Applications with an auto-update-capable guard: wait for the guard's check.
+    return .updating(targetVersion: bund)
+}
+
+func evaluatePostUpdateSettings(
+    installed: Bool,
+    serviceUpdate: ServiceUpdateState,
+    configValidationError: String?,
+    terminalIntegrationNeedsUpdate: Bool
+) -> PostUpdateSettingsAction {
+    guard installed else { return .none }
+    if let err = configValidationError, !err.isEmpty {
+        return .fixSettings(
+            reason: L("The current settings need attention for this version of Tunlock.",
+                      "Текущие настройки нужно обновить для этой версии Tunlock."),
+            detail: err)
+    }
+    if case .manualUpdate(_, _, let reason, let detail) = serviceUpdate, reason == "install_failed" {
+        return .fixSettings(
+            reason: L("The background service could not apply the current settings after the update.",
+                      "Фоновая служба не смогла применить текущие настройки после обновления."),
+            detail: detail)
+    }
+    if terminalIntegrationNeedsUpdate {
+        return .reapplySettings(
+            reason: L("Terminal integration uses an older wrapper and needs to be re-applied.",
+                      "Интеграция с терминалом использует старую обёртку и требует повторного применения."))
+    }
+    return .none
+}
+
+func serviceUpdateReasonText(_ reason: String, detail: String = "") -> String {
+    let base: String
+    switch reason {
+    case "unsigned":
+        base = L("This build has no release signature, so the background service does not update automatically.",
+                 "У этой сборки нет подписи релиза, поэтому фоновая служба не обновляется автоматически.")
+    case "bad_signature":
+        base = L("The release signature check failed. Automatic update was blocked.",
+                 "Проверка подписи релиза не прошла. Автообновление заблокировано.")
+    case "hash_mismatch", "file_missing", "invalid_file", "version_mismatch", "bad_manifest":
+        base = L("A bundled service file did not match the signed manifest. Automatic update was blocked.",
+                 "Файл службы в приложении не совпал с подписанным манифестом. Автообновление заблокировано.")
+    case "no_key":
+        base = L("The installed service has no release public key, so it cannot verify automatic updates.",
+                 "В установленной службе нет публичного ключа релизов, поэтому автообновление недоступно.")
+    case "no_verifier":
+        base = L("The installed service predates automatic updates. Update it once to enable automatic updates.",
+                 "Установленная служба ещё не поддерживает автообновление. Обновите её один раз вручную.")
+    case "not_in_applications":
+        base = L("Automatic updates only run from /Applications/Tunlock.app.",
+                 "Автообновление работает только из /Applications/Tunlock.app.")
+    case "install_failed":
+        base = L("Automatic service update failed.",
+                 "Автоматическое обновление службы завершилось ошибкой.")
+    default:
+        base = L("The background service did not update automatically.",
+                 "Фоновая служба не обновилась автоматически.")
+    }
+    let trimmed = detail.trimmingCharacters(in: .whitespacesAndNewlines)
+    return trimmed.isEmpty ? base : base + " " + trimmed
 }
 
 // MARK: - config

@@ -53,11 +53,14 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Frameworks" "$APP/Contents/Resources/backend/bin/codex-zsh" "$APP/Contents/Resources/backend/launchd"
 lipo -create "$TMP/Tunlock-arm64" "$TMP/Tunlock-x86_64" -output "$APP/Contents/MacOS/Tunlock"
 # The guard's sleep helper (IOKit): closes the tunnel before the Mac sleeps.
+printf 'let embeddedReleasePublicKeyBase64 = "%s"\n' "$ED_KEY" > "$TMP/ReleaseKey.swift"
 for arch in arm64 x86_64; do
   swiftc -O -swift-version 5 -target "$arch-apple-macos13.0" ${FLAGS[@]+"${FLAGS[@]}"} -framework IOKit \
     app/Helpers/SleepWatch.swift -o "$TMP/sleepwatch-$arch"
   swiftc -O -swift-version 5 -target "$arch-apple-macos13.0" ${FLAGS[@]+"${FLAGS[@]}"} -framework SystemConfiguration \
     app/Helpers/TUNResolver.swift -o "$TMP/tun-dns-$arch"
+  swiftc -O -swift-version 5 -parse-as-library -target "$arch-apple-macos13.0" ${FLAGS[@]+"${FLAGS[@]}"} -framework CryptoKit \
+    app/Helpers/VerifyUpdate.swift "$TMP/ReleaseKey.swift" -o "$TMP/verify-$arch"
 done
 sed -e "s/@VERSION@/$VERSION/g" -e "s|@ED_KEY@|$ED_KEY|g" app/Info.plist > "$APP/Contents/Info.plist"
 cp app/Resources/AppIcon.icns "$TMP/sparkle/Sparkle.LICENSE" "$APP/Contents/Resources/"
@@ -67,11 +70,12 @@ sed "s/^VERSION=.*/VERSION=$VERSION/" bin/tunlock > "$B/bin/tunlock"
 cp bin/codex-zsh/.zshenv "$B/bin/codex-zsh/"
 lipo -create "$TMP/sleepwatch-arm64" "$TMP/sleepwatch-x86_64" -output "$B/bin/tunlock-sleepwatch"
 lipo -create "$TMP/tun-dns-arm64" "$TMP/tun-dns-x86_64" -output "$B/bin/tunlock-tun-dns"
+lipo -create "$TMP/verify-arm64" "$TMP/verify-x86_64" -output "$B/bin/tunlock-verify"
 # The built-in TUN engine: pinned sing-box release, checked by SHA-256.
 bash tools/fetch-sing-box.sh "$B/bin"
 cp install.sh uninstall.sh tunlock.conf.example "$B/"
 cp launchd/*.plist "$B/launchd/"
-chmod 755 "$B/bin/tunlock" "$B/bin/tunlock-sleepwatch" "$B/bin/tunlock-tun-dns" "$B/bin/sing-box" "$B/install.sh" "$B/uninstall.sh"
+chmod 755 "$B/bin/tunlock" "$B/bin/tunlock-sleepwatch" "$B/bin/tunlock-tun-dns" "$B/bin/tunlock-verify" "$B/bin/sing-box" "$B/install.sh" "$B/uninstall.sh"
 codesign --force --deep --sign - "$APP"
 echo "Built $APP"
 echo "Install: cp -R \"$APP\" /Applications/ && open /Applications/Tunlock.app"

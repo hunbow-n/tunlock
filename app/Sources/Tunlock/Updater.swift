@@ -72,8 +72,8 @@ struct UpdatesSection: View {
         } header: {
             Text(L("Updates", "Обновления"))
         } footer: {
-            FooterText(L("Updates come from Tunlock's GitHub releases and must carry the release signature. Tunlock checks once a day; an update downloaded automatically installs when the app quits. The background service updates separately: after an app update, Settings opens if it needs Save and apply.",
-                         "Обновления приходят из релизов Tunlock на GitHub и должны быть подписаны ключом релизов. Tunlock проверяет их раз в день; автоматически загруженное обновление ставится, когда приложение закрывается. Фоновая служба обновляется отдельно: после обновления приложения откроются настройки, если нужно нажать «Сохранить и применить»."))
+            FooterText(L("Updates come from Tunlock's GitHub releases and must carry the release signature. Tunlock checks once a day; an update downloaded automatically installs when the app quits. For signed releases in /Applications, the background service updates automatically within a minute.",
+                         "Обновления приходят из релизов Tunlock на GitHub и должны быть подписаны ключом релизов. Tunlock проверяет их раз в день; автоматически загруженное обновление ставится, когда приложение закрывается. Для подписанных релизов в /Applications фоновая служба обновляется автоматически в пределах минуты."))
         }
     }
 }

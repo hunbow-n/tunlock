@@ -298,6 +298,10 @@ install -o root -g wheel -m 755 "$SRC/bin/tunlock" "$PREFIX/libexec/tunlock/tunl
 if [[ -x $SRC/bin/tunlock-sleepwatch ]]; then
   install -o root -g wheel -m 755 "$SRC/bin/tunlock-sleepwatch" "$PREFIX/libexec/tunlock/tunlock-sleepwatch"
 fi
+# Optional update verifier (built by build-app.sh): checks signed backend manifests.
+if [[ -x $SRC/bin/tunlock-verify ]]; then
+  install -o root -g wheel -m 755 "$SRC/bin/tunlock-verify" "$PREFIX/libexec/tunlock/tunlock-verify"
+fi
 # The built-in TUN (TUN_ENGINE=sing-box): sing-box ships with the app
 # (build-app.sh), unmodified, with its GPLv3 license and source link.
 if [[ -x $SRC/bin/sing-box ]]; then
@@ -331,6 +335,43 @@ fi
 install -d -o root -g wheel -m 755 /var/db/tunlock
 write_outbound_meta "$MANAGED_OUTBOUND" "$OUTBOUND_META"
 [[ -e /var/db/tunlock/mode ]] || echo direct > /var/db/tunlock/mode
+
+# Record install options for background auto-updates (#103).
+install_env_tmp=$(umask 077; mktemp /var/db/tunlock/.install.env.XXXXXX)
+(
+  umask 077
+  printf 'USER_NAME=%s\nSUDOERS=%s\nCONFIRM_OFF=%s\n' "$USER_NAME" "$SUDOERS" "$CONFIRM_OFF" > "$install_env_tmp"
+)
+chown root:wheel "$install_env_tmp"
+chmod 600 "$install_env_tmp"
+mv -f "$install_env_tmp" /var/db/tunlock/install.env
+
+# Update sudoers and confirm-off before reloading launchd jobs so a reload
+# error cannot leave privilege settings out of sync.
+if (( SUDOERS )); then
+  tmp=$(mktemp)
+  cli=$PREFIX/libexec/tunlock/tunlock
+  sudoers_entry "$USER_NAME" "$cli" "$CONFIRM_OFF" > "$tmp"
+  visudo -cf "$tmp" >/dev/null || { rm -f "$tmp"; die "sudoers entry rejected"; }
+  install -o root -g wheel -m 440 "$tmp" /etc/sudoers.d/tunlock
+  rm -f "$tmp"
+else
+  rm -f /etc/sudoers.d/tunlock
+fi
+# A password typed for sudo in the last minutes would otherwise let any later
+# sudo in that terminal, an agent's included, run off without asking.
+if (( CONFIRM_OFF )); then
+  tmp=$(mktemp)
+  echo "Defaults!$PREFIX/libexec/tunlock/tunlock timestamp_timeout=0" > "$tmp"
+  visudo -cf "$tmp" >/dev/null || { rm -f "$tmp"; die "sudoers entry rejected"; }
+  install -o root -g wheel -m 440 "$tmp" /etc/sudoers.d/tunlock-confirm-off
+  rm -f "$tmp"
+  # Marks the setting for the app, written only after sudoers matches it.
+  install -o root -g wheel -m 644 /dev/null /var/db/tunlock/confirm-off
+else
+  rm -f /etc/sudoers.d/tunlock-confirm-off /var/db/tunlock/confirm-off
+fi
+
 # The built-in TUN job loads before the guard restarts: a fresh guard then
 # sees no tunnel and starts it once pf rules are confirmed. launchd may run it
 # once on load; tun-run then exits at once unless TUN_ENGINE=sing-box and
@@ -357,30 +398,10 @@ as_user /bin/mkdir -p "$USER_HOME/Library/LaunchAgents" "$USER_HOME/Library/Logs
 # shellcheck disable=SC2016  # $1 expands in the user shell
 sed -e "s|@PREFIX@|$PREFIX|g" -e "s|@HOME@|$USER_HOME|g" "$SRC/launchd/tunlock.ssh.plist" \
   | as_user /bin/sh -c 'umask 022; cat > "$1.tmp" && mv -f "$1.tmp" "$1"' sh "$AGENT"
-reload_job "gui/$USER_UID" tunlock.ssh "$AGENT"
-
-if (( SUDOERS )); then
-  tmp=$(mktemp)
-  cli=$PREFIX/libexec/tunlock/tunlock
-  sudoers_entry "$USER_NAME" "$cli" "$CONFIRM_OFF" > "$tmp"
-  visudo -cf "$tmp" >/dev/null || { rm -f "$tmp"; die "sudoers entry rejected"; }
-  install -o root -g wheel -m 440 "$tmp" /etc/sudoers.d/tunlock
-  rm -f "$tmp"
+if launchctl print "gui/$USER_UID" >/dev/null 2>&1; then
+  reload_job "gui/$USER_UID" tunlock.ssh "$AGENT"
 else
-  rm -f /etc/sudoers.d/tunlock
-fi
-# A password typed for sudo in the last minutes would otherwise let any later
-# sudo in that terminal, an agent's included, run off without asking.
-if (( CONFIRM_OFF )); then
-  tmp=$(mktemp)
-  echo "Defaults!$PREFIX/libexec/tunlock/tunlock timestamp_timeout=0" > "$tmp"
-  visudo -cf "$tmp" >/dev/null || { rm -f "$tmp"; die "sudoers entry rejected"; }
-  install -o root -g wheel -m 440 "$tmp" /etc/sudoers.d/tunlock-confirm-off
-  rm -f "$tmp"
-  # Marks the setting for the app, written only after sudoers matches it.
-  install -o root -g wheel -m 644 /dev/null /var/db/tunlock/confirm-off
-else
-  rm -f /etc/sudoers.d/tunlock-confirm-off /var/db/tunlock/confirm-off
+  echo "install: gui/$USER_UID is not active; tunlock.ssh.plist updated for next login" >&2
 fi
 
 if (( VERIFY )); then

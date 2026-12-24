@@ -128,6 +128,7 @@ jobs:
           test -s build/Tunlock.app/Contents/Resources/Sparkle.LICENSE
           otool -L build/Tunlock.app/Contents/MacOS/Tunlock | grep -q '@rpath/Sparkle.framework/'
           [[ " $(lipo -archs "$sb/tunlock-tun-dns") " == *" arm64 "* ]]
+          [[ " $(lipo -archs "$sb/tunlock-verify") " == *" arm64 "* ]]
 
       - name: MCP server answers like an agent expects
         run: bash tests/mcp.sh build/Tunlock.app/Contents/MacOS/Tunlock
@@ -148,6 +149,10 @@ jobs:
           shasum -a 256 Tunlock.dmg > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
+      - name: Archive app bundle for release signing
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.release.outputs.release_tag != ''
+        run: ditto -c -k --keepParent build/Tunlock.app build/Tunlock.app.zip
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: Tunlock-macOS
@@ -155,6 +160,13 @@ jobs:
             build/Tunlock.dmg
             build/SHA256SUMS.txt
             build/release-notes.md
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.release.outputs.release_tag != ''
+        with:
+          name: Tunlock-App
+          path: build/Tunlock.app.zip
           if-no-files-found: error
 
   pf-live:
@@ -188,20 +200,23 @@ jobs:
           sparse-checkout: |
             docs/tunlock-release.pem
             tools/fetch-sparkle.sh
+            tools/make-manifest.sh
           sparse-checkout-cone-mode: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: Tunlock-macOS
-      # One key signs everything: SHA256SUMS.txt for manual checks, and the DMG
-      # and appcast.xml that Sparkle verifies before it installs an update.
-      - name: Sign checksums and the update feed
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: Tunlock-App
+      # One key signs everything: backend/MANIFEST for root guard auto-update,
+      # SHA256SUMS.txt for manual checks, and the DMG + appcast.xml for Sparkle.
+      - name: Sign backend manifest, rebuild DMG, and sign release assets
         shell: bash
         env:
           RELEASE_KEY: ${{ secrets.TUNLOCK_RELEASE_KEY }}
           GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ needs.build.outputs.release_tag }}
         run: |
-          shasum -a 256 -c SHA256SUMS.txt
           if [[ -z "$RELEASE_KEY" ]]; then
             echo "TUNLOCK_RELEASE_KEY is not set: the update feed cannot be signed. See docs/RELEASES.md." >&2
             exit 1
@@ -223,11 +238,37 @@ jobs:
           tail -c 32 "$work/key.der" | base64 > "$work/sparkle.key"
           bash src/tools/fetch-sparkle.sh "$work/sparkle"
 
+          # Add signed backend/MANIFEST inside Tunlock.app before ad-hoc codesign and DMG packaging.
+          mkdir -p "$work/app"
+          ditto -x -k Tunlock.app.zip "$work/app"
+          backend="$work/app/Tunlock.app/Contents/Resources/backend"
+          bash src/tools/make-manifest.sh "$backend" "${RELEASE_TAG#v}"
+          "$work/sparkle/bin/sign_update" -f "$work/sparkle.key" -p "$backend/MANIFEST" > "$backend/MANIFEST.sig"
+          chmod 644 "$backend/MANIFEST.sig"
+
+          # Verify the signed manifest with the shipped CryptoKit helper itself.
+          "$backend/bin/tunlock-verify" --source "$backend" --staging "$work/verify-staging" --installed-version 0.0.0
+          rm -rf "$work/verify-staging"
+
+          codesign --force --deep --sign - "$work/app/Tunlock.app"
+          codesign --verify --deep --strict "$work/app/Tunlock.app"
+
+          mkdir -p "$work/dmg"
+          ditto "$work/app/Tunlock.app" "$work/dmg/Tunlock.app"
+          ln -s /Applications "$work/dmg/Applications"
+          rm -f Tunlock.dmg
+          hdiutil create -volname Tunlock -srcfolder "$work/dmg" -format UDZO Tunlock.dmg
+          hdiutil verify Tunlock.dmg
+          shasum -a 256 Tunlock.dmg > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
           "$work/sparkle/bin/sign_update" -f "$work/sparkle.key" -p SHA256SUMS.txt > SHA256SUMS.txt.sig
           # The secret must match the committed public key: the app trusts only that one.
           openssl=$(command -v /opt/homebrew/opt/openssl@3/bin/openssl /opt/homebrew/bin/openssl openssl | head -1)
           "$openssl" pkeyutl -verify -pubin -inkey "$pem" -rawin -in SHA256SUMS.txt \
             -sigfile <(base64 -d < SHA256SUMS.txt.sig)
+          "$openssl" pkeyutl -verify -pubin -inkey "$pem" -rawin -in "$backend/MANIFEST" \
+            -sigfile <(base64 -d < "$backend/MANIFEST.sig")
 
           mkdir "$work/feed"
           cp Tunlock.dmg "$work/feed/"

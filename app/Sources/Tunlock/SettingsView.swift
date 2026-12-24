@@ -859,6 +859,15 @@ struct SettingsView: View {
                 }
             } else if saved {
                 Label(L("Applied", "Применено"), systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+            } else if case .fixSettings(let reason, let detail) = model.postUpdateSettingsAction {
+                Text(detail.isEmpty ? reason : reason + " " + detail)
+                    .font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+            } else if case .reapplySettings(let reason) = model.postUpdateSettingsAction {
+                Text(reason)
+                    .font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+            } else if case .updating(let target) = model.serviceUpdate {
+                Text(L("Updating background service to \(target)…", "Обновляю фоновую службу до \(target)…"))
+                    .font(.caption).foregroundStyle(.secondary)
             } else if model.needsUpdate {
                 Text(L("A newer service is bundled. Save to update it.", "В приложении более новая служба. Сохраните, чтобы обновить."))
                     .font(.caption).foregroundStyle(.orange)

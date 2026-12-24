@@ -222,6 +222,58 @@ enum ConfigModelTests {
                 && HopNames.decode("not json").isEmpty)
         do { try testTerminalIntegration() }
         catch { check("terminal integration: \(error)", false) }
+
+        // Auto-update & post-update settings (#103, #97)
+        check("semver: numeric comparison handles 0.10.0 > 0.9.0",
+              compareSemVer("0.10.0", "0.9.0") == 1
+                && compareSemVer("0.9.0", "0.10.0") == -1
+                && compareSemVer("1.2.3", "1.2.3") == 0
+                && compareSemVer("bad", "1.0.0") == nil)
+        check("service update: signed newer release in /Applications waits for auto-update",
+              evaluateServiceUpdate(installed: true, installedVersion: "0.24.0", bundledVersion: "0.25.0",
+                                    bundleSigned: true, appInApplications: true, hasVerifierInstalled: true,
+                                    liveStatus: [:], persistedStatus: [:]) == .updating(targetVersion: "0.25.0"))
+        check("service update: unsigned build offers manual update",
+              evaluateServiceUpdate(installed: true, installedVersion: "0.24.0", bundledVersion: "0.25.0",
+                                    bundleSigned: false, appInApplications: true, hasVerifierInstalled: true,
+                                    liveStatus: [:], persistedStatus: [:])
+                == .manualUpdate(installed: "0.24.0", bundled: "0.25.0", reason: "unsigned", detail: ""))
+        check("service update: failed verification surfaces manual update with reason",
+              evaluateServiceUpdate(installed: true, installedVersion: "0.24.0", bundledVersion: "0.25.0",
+                                    bundleSigned: true, appInApplications: true, hasVerifierInstalled: true,
+                                    liveStatus: [:],
+                                    persistedStatus: ["state": "failed", "version": "0.25.0", "reason": "bad_signature"])
+                == .manualUpdate(installed: "0.24.0", bundled: "0.25.0", reason: "bad_signature", detail: ""))
+        check("service update: older app version reports downgrade without auto-update",
+              evaluateServiceUpdate(installed: true, installedVersion: "0.25.0", bundledVersion: "0.24.0",
+                                    bundleSigned: true, appInApplications: true, hasVerifierInstalled: true,
+                                    liveStatus: [:], persistedStatus: [:])
+                == .downgrade(installed: "0.25.0", bundled: "0.24.0"))
+        check("service update: same version is up to date",
+              evaluateServiceUpdate(installed: true, installedVersion: "0.25.0", bundledVersion: "0.25.0",
+                                    bundleSigned: true, appInApplications: true, hasVerifierInstalled: true,
+                                    liveStatus: [:], persistedStatus: [:]) == .upToDate)
+        check("post-update settings: compatible config shows no warning",
+              evaluatePostUpdateSettings(installed: true, serviceUpdate: .upToDate,
+                                         configValidationError: nil, terminalIntegrationNeedsUpdate: false) == .none)
+        check("post-update settings: invalid config after update triggers fixSettings",
+              evaluatePostUpdateSettings(installed: true, serviceUpdate: .upToDate,
+                                         configValidationError: "missing VPS_IP", terminalIntegrationNeedsUpdate: false)
+                == .fixSettings(reason: L("The current settings need attention for this version of Tunlock.",
+                                          "Текущие настройки нужно обновить для этой версии Tunlock."),
+                                detail: "missing VPS_IP"))
+        check("post-update settings: install_failed triggers fixSettings",
+              evaluatePostUpdateSettings(installed: true,
+                                         serviceUpdate: .manualUpdate(installed: "0.24.0", bundled: "0.25.0", reason: "install_failed", detail: "bad config"),
+                                         configValidationError: nil, terminalIntegrationNeedsUpdate: false)
+                == .fixSettings(reason: L("The background service could not apply the current settings after the update.",
+                                          "Фоновая служба не смогла применить текущие настройки после обновления."),
+                                detail: "bad config"))
+        check("post-update settings: outdated terminal integration triggers reapplySettings",
+              evaluatePostUpdateSettings(installed: true, serviceUpdate: .upToDate,
+                                         configValidationError: nil, terminalIntegrationNeedsUpdate: true)
+                == .reapplySettings(reason: L("Terminal integration uses an older wrapper and needs to be re-applied.",
+                                              "Интеграция с терминалом использует старую обёртку и требует повторного применения.")))
         exit(failures == 0 ? 0 : 1)
     }
 }
