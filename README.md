@@ -175,8 +175,13 @@ new release, checks its signature, replaces the app and restarts it. If
 administrator password. Tunlock also checks for updates once a day and asks
 before installing; when it finds one, the menu shows **Tunlock X is available —
 Update**. Settings → General → Updates shows the version and turns automatic
-checks and automatic installs on or off. When the updated app bundles a newer background service, Settings
-opens: press **Save and apply** to update the service too.
+checks and automatic installs on or off. For signed releases in `/Applications/Tunlock.app`,
+the background service verifies the release signature and updates itself automatically
+within a minute while keeping your config, mode, `--sudoers`, and `--confirm-off`
+settings (if protection is on, the tunnel stays closed until the exit is verified again).
+Local or unsigned builds never auto-update: the panel shows an **Update service** card
+that asks for the macOS password. If a new version needs settings to be changed or
+re-applied, the app shows a warning with a direct link to Settings.
 
 ## Built-in TUN: no extra app
 

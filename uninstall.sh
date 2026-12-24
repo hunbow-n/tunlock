@@ -55,6 +55,7 @@ fi
 
 # 1. Stop the guard so it cannot load rules again.
 if [[ -x $CLI ]]; then "$CLI" direct >/dev/null 2>&1 || true; fi
+launchctl bootout system/tunlock.autoupdate 2>/dev/null || true
 launchctl bootout system/tunlock.guard 2>/dev/null || true
 
 # 2. Remove the rules and the pf reference, and confirm both.

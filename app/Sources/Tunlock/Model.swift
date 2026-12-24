@@ -116,6 +116,13 @@ final class StatusModel: ObservableObject {
     @Published var busy: String?
     /// install.sh --verify's phase and deadline while it checks the exit.
     @Published var applyProgress: [String: String] = [:]
+    /// Live and persisted background service auto-update status (#103).
+    @Published private(set) var autoupdateLive: [String: String] = [:]
+    @Published private(set) var autoupdateStatus: [String: String] = [:]
+    @Published var serviceUpdateError: ApplyReport?
+    @Published private(set) var installedConfigError: String?
+    @Published private(set) var terminalIntegrationNeedsUpdate = false
+    private var postUpdateCheckKey = ""
     private var applyStartedAt = TimeInterval.infinity
     @Published var message: String?
     @Published var testOutput: String?
@@ -157,6 +164,12 @@ final class StatusModel: ObservableObject {
         var progress = parseKeyValues((try? String(contentsOfFile: Paths.apply, encoding: .utf8)) ?? "")
         if (TimeInterval(progress["since"] ?? "") ?? 0) < applyStartedAt { progress = [:] }
         if progress != applyProgress { applyProgress = progress }
+        let liveUpd = parseKeyValues((try? String(contentsOfFile: Paths.autoupdateLive, encoding: .utf8)) ?? "")
+        if liveUpd != autoupdateLive { autoupdateLive = liveUpd }
+        let persUpd = parseKeyValues((try? String(contentsOfFile: Paths.autoupdateStatus, encoding: .utf8)) ?? "")
+        if persUpd != autoupdateStatus { autoupdateStatus = persUpd }
+        if case .upToDate = serviceUpdate, serviceUpdateError != nil { serviceUpdateError = nil }
+        checkPostUpdateSettings()
         if mode != "protected", offPrompt != nil { cancelOff() }
         let updated = TimeInterval(s["updated"] ?? "") ?? 0
         stale = Date().timeIntervalSince1970 - updated > 10
@@ -239,9 +252,114 @@ final class StatusModel: ObservableObject {
 
     var installedVersion: String? { backendVersion(atPath: Paths.cli) }
     var bundledVersion: String? { backendVersion(atPath: Paths.bundledCLI) }
+
+    var serviceUpdate: ServiceUpdateState {
+        let fm = FileManager.default
+        let bundleSigned = fm.fileExists(atPath: Paths.bundledManifest) && fm.fileExists(atPath: Paths.bundledManifestSig)
+        let appInApplications = Bundle.main.bundlePath == "/Applications/Tunlock.app"
+        let hasVerifier = fm.isExecutableFile(atPath: "/usr/local/libexec/tunlock/tunlock-verify")
+        return evaluateServiceUpdate(
+            installed: installed,
+            installedVersion: installedVersion,
+            bundledVersion: bundledVersion,
+            bundleSigned: bundleSigned,
+            appInApplications: appInApplications,
+            hasVerifierInstalled: hasVerifier,
+            liveStatus: autoupdateLive,
+            persistedStatus: autoupdateStatus)
+    }
+
+    var isAutoUpdating: Bool {
+        if case .updating = serviceUpdate { return true }
+        return false
+    }
+
     var needsUpdate: Bool {
         guard installed, let a = installedVersion, let b = bundledVersion else { return false }
-        return a != b
+        return compareSemVer(b, a) == 1
+    }
+
+    var postUpdateSettingsAction: PostUpdateSettingsAction {
+        evaluatePostUpdateSettings(
+            installed: installed,
+            serviceUpdate: serviceUpdate,
+            configValidationError: installedConfigError,
+            terminalIntegrationNeedsUpdate: terminalIntegrationNeedsUpdate)
+    }
+
+    /// On launch, open Settings for initial setup, a pending agent draft, or
+    /// settings that actually need user attention — never while a signed release
+    /// is updating the background service automatically (#103, #97).
+    var shouldOpenSettingsOnLaunch: Bool {
+        if !installed || draftID != nil { return true }
+        if postUpdateSettingsAction != .none { return true }
+        return false
+    }
+
+    private func checkPostUpdateSettings() {
+        guard installed else {
+            installedConfigError = nil
+            terminalIntegrationNeedsUpdate = false
+            postUpdateCheckKey = ""
+            return
+        }
+        let confText = (try? String(contentsOfFile: Paths.config, encoding: .utf8)) ?? ""
+        let key = "\(installedVersion ?? "")|\(bundledVersion ?? "")|\(confText.hashValue)"
+        guard key != postUpdateCheckKey else { return }
+        postUpdateCheckKey = key
+        let cfg = TunConfig.loadInstalled()
+        Task {
+            let err: String?
+            if let cfg {
+                err = await cfg.validate()
+            } else {
+                err = nil
+            }
+            let termNeeds = (try? TerminalIntegration(directory: NSHomeDirectory()))?.needsUpdate ?? false
+            if self.postUpdateCheckKey == key {
+                self.installedConfigError = err
+                self.terminalIntegrationNeedsUpdate = termNeeds
+            }
+        }
+    }
+
+    /// Re-runs the bundled install.sh via the macOS administrator prompt while
+    /// preserving the installed config, sudoers, and confirm-off settings (#103).
+    func updateServiceManually() {
+        guard busy == nil else { return }
+        busy = L("Updating background service…", "Обновляю фоновую службу…")
+        serviceUpdateError = nil
+        let passwordless = FileManager.default.fileExists(atPath: Paths.sudoers)
+        let confirmOff = FileManager.default.fileExists(atPath: Paths.confirmOff)
+        Task {
+            var cmd = "/bin/bash \(shellQuote(Paths.bundled + "/install.sh")) --user \(shellQuote(NSUserName()))"
+            if passwordless { cmd += " --sudoers" }
+            if confirmOff { cmd += " --confirm-off" }
+            let started = Date().timeIntervalSince1970
+            let r = await runAsAdmin(cmd)
+            busy = nil
+            postUpdateCheckKey = ""
+            refresh()
+            if r.cancelled {
+                serviceUpdateError = ApplyReport(title: L("Cancelled: nothing changed.", "Отменено: ничего не изменилось."))
+                return
+            }
+            if r.ok {
+                serviceUpdateError = nil
+                return
+            }
+            let fresh = { (TimeInterval(self.state["updated"] ?? "") ?? 0) >= started }
+            for _ in 0..<10 where installed && !fresh() {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                refresh()
+            }
+            let v = !installed || fresh() ? verdict : .notRunning
+            let now = v == .protected ? L("Protected now: exit ", "Сейчас защищено: выход ") + exitText()
+                : L("Protection now: ", "Защита сейчас: ") + v.title + ". " + v.explanation
+            serviceUpdateError = applyFailureReport(
+                output: r.output, saved: true, hadConfig: true,
+                protection: now, reasonText: { self.closeReason($0, $1) })
+        }
     }
 
     // MARK: actions
@@ -415,7 +533,11 @@ final class StatusModel: ObservableObject {
         let r = await runAsAdmin(cmd)
         refresh()
         if r.cancelled { return ApplyReport(title: L("Cancelled: nothing changed.", "Отменено: ничего не изменилось.")) }
-        if r.ok { return nil }
+        if r.ok {
+            serviceUpdateError = nil
+            postUpdateCheckKey = ""
+            return nil
+        }
         // The guard may have just restarted: report its state only once it has
         // written one after the install, never the old one.
         let fresh = { (TimeInterval(self.state["updated"] ?? "") ?? 0) >= started }
@@ -450,7 +572,7 @@ final class StatusModel: ObservableObject {
         }
         guard v != shownVerdict, Date().timeIntervalSince(pendingSince) >= 4 else { return }
         defer { shownVerdict = v }
-        guard let from = shownVerdict, busy == nil else { return }  // not at launch, not for our own switching
+        guard let from = shownVerdict, busy == nil, !isAutoUpdating else { return }  // not at launch, not for our own switching or auto-update
         let s = state
         let exit = [s["egress_ip"] ?? "", s["egress_country"].map { "\(flagEmoji($0)) \(countryName($0))" } ?? ""]
             .filter { !$0.isEmpty }.joined(separator: " ")

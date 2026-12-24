@@ -50,8 +50,24 @@ the feed of the latest release is the one that counts.
 - Sparkle rejects a feed without a valid signature (`SURequireSignedFeed`),
   checks the DMG signature before it unpacks anything
   (`SUVerifyUpdateBeforeExtraction`), and never offers an older version.
-- Sparkle replaces only `Tunlock.app`. The background service updates through
-  Settings → **Save and apply**, which runs `install.sh` with its exit check.
+- Sparkle replaces `Tunlock.app`. For signed releases installed in
+  `/Applications/Tunlock.app`, the release job also writes `backend/MANIFEST`
+  (version and SHA-256 of every backend file) and `backend/MANIFEST.sig`,
+  signed with the same Ed25519 release key before ad-hoc code signing and DMG
+  packaging.
+- The root guard checks `/Applications/Tunlock.app` on startup and once a
+  minute. When the signed manifest is strictly newer than the installed
+  service, `tunlock-verify` (CryptoKit, embedded public key) verifies the
+  Ed25519 signature, streams only manifested regular files into a root-only
+  `0700` staging directory while checking every SHA-256, and launches
+  `install.sh` in a separate `tunlock.autoupdate` launchd job preserving
+  `--user`, `--sudoers`, and `--confirm-off`. While protection is on, the
+  restarted guard keeps the tunnel closed until a fresh exit check succeeds.
+- Unsigned/local builds, tampered files, invalid signatures, missing keys, or
+  older versions are never auto-installed: the guard logs the reason and the
+  menu bar panel offers a manual **Update service** card (using the macOS
+  administrator prompt). If the updated version requires changing or
+  re-applying settings, the app highlights it in the panel and Settings.
 
 The app stays ad-hoc signed: Sparkle trusts the Ed25519 key, not a certificate.
 If the key is lost or replaced, installed apps reject every new update, and

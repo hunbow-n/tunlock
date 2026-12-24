@@ -1567,6 +1567,174 @@ expect_eq "leak test: a reference older than a day proves nothing" \
   "$(lt_chain protected ctrl4 ctrl_udp has6 v6gw)" "PASS PASS SKIP SKIP UNCONFIRMED=ipv6 RESULT=pass"
 rm -rf "$STUB_KEEP" "$LTS"
 
+# ---- automatic background service update (#103)
+if command -v swiftc >/dev/null; then
+  AU=$(mktemp -d)
+  AU_FLAGS=()
+  CLT_MAP=/Library/Developer/CommandLineTools/usr/include/swift/module.modulemap
+  if [[ $(xcode-select -p 2>/dev/null || true) == /Library/Developer/CommandLineTools && -s $CLT_MAP ]]; then
+    : > "$AU/empty.modulemap"
+    printf '{"version":0,"case-sensitive":"false","roots":[{"type":"directory","name":"%s","contents":[{"type":"file","name":"module.modulemap","external-contents":"%s"}]}]}' \
+      "${CLT_MAP%/*}" "$AU/empty.modulemap" > "$AU/overlay.yaml"
+    AU_FLAGS=(-vfsoverlay "$AU/overlay.yaml" -Xcc -ivfsoverlay -Xcc "$AU/overlay.yaml")
+  fi
+  printf 'let embeddedReleasePublicKeyBase64 = ""\n' > "$AU/key.swift"
+  cat > "$AU/signer.swift" <<'SWIFT'
+import CryptoKit
+import Foundation
+let args = CommandLine.arguments
+if args.count == 2 && args[1] == "gen" {
+    let key = Curve25519.Signing.PrivateKey()
+    print(key.rawRepresentation.base64EncodedString())
+    print(key.publicKey.rawRepresentation.base64EncodedString())
+} else if args.count == 4 && args[1] == "sign" {
+    let key = try Curve25519.Signing.PrivateKey(rawRepresentation: Data(base64Encoded: args[2])!)
+    let data = try Data(contentsOf: URL(fileURLWithPath: args[3]))
+    print(try key.signature(for: data).base64EncodedString())
+} else { exit(2) }
+SWIFT
+  swiftc -swift-version 5 -parse-as-library ${AU_FLAGS[@]+"${AU_FLAGS[@]}"} -framework CryptoKit \
+    app/Helpers/VerifyUpdate.swift "$AU/key.swift" -o "$AU/tunlock-verify"
+  swiftc -swift-version 5 ${AU_FLAGS[@]+"${AU_FLAGS[@]}"} -framework CryptoKit \
+    "$AU/signer.swift" -o "$AU/signer"
+
+  keys=$("$AU/signer" gen)
+  PRIV_KEY=$(sed -n '1p' <<< "$keys")
+  PUB_KEY=$(sed -n '2p' <<< "$keys")
+  keys2=$("$AU/signer" gen)
+  OTHER_PUB_KEY=$(sed -n '2p' <<< "$keys2")
+
+  make_fake_backend() { # dir version [install_body]
+    local d=$1 v=$2 body=${3:-'echo "ARGS:$*" > "$TUNLOCK_AUTOUPDATE_RECORD"'}
+    rm -rf "$d"
+    mkdir -p "$d/bin/codex-zsh" "$d/launchd"
+    printf '#!/bin/bash\nVERSION=%s\n' "$v" > "$d/bin/tunlock"
+    printf '#!/bin/bash\n%s\n' "$body" > "$d/install.sh"
+    printf 'export PATH=$PATH\n' > "$d/bin/codex-zsh/.zshenv"
+    chmod 755 "$d/bin/tunlock" "$d/install.sh"
+    chmod 644 "$d/bin/codex-zsh/.zshenv"
+    bash tools/make-manifest.sh "$d" "$v"
+    "$AU/signer" sign "$PRIV_KEY" "$d/MANIFEST" > "$d/MANIFEST.sig"
+    chmod 644 "$d/MANIFEST.sig"
+  }
+
+  # 1. Valid manifest + semver 0.10.0 > 0.9.0 + 0700 staging
+  make_fake_backend "$AU/b1" "0.10.0"
+  vout=$("$AU/tunlock-verify" --source "$AU/b1" --staging "$AU/st1" --installed-version 0.9.0 --public-key "$PUB_KEY" 2>&1)
+  expect_eq "autoupdate verify: valid signed manifest stages 0.10.0 over 0.9.0 with mode 700" \
+    "$(grep -E '^(status|version)=' <<< "$vout" | paste -sd' ' -) | $(stat -f %Lp "$AU/st1") | $(test -x "$AU/st1/install.sh" && echo x)" \
+    "status=ok version=0.10.0 | 700 | x"
+
+  # 2. TOCTOU: mutating source after staging does not alter staged file
+  orig_hash=$(shasum -a 256 "$AU/st1/install.sh" | awk '{ print $1 }')
+  echo "evil" >> "$AU/b1/install.sh"
+  after_hash=$(shasum -a 256 "$AU/st1/install.sh" | awk '{ print $1 }')
+  expect_eq "autoupdate TOCTOU: modifying source after staging does not affect staged copy" \
+    "$after_hash" "$orig_hash"
+
+  # 3. Tampered file fails verification and removes staging
+  vout=$("$AU/tunlock-verify" --source "$AU/b1" --staging "$AU/st2" --installed-version 0.9.0 --public-key "$PUB_KEY" 2>&1 || true)
+  expect_eq "autoupdate verify: tampered file is rejected and staging is deleted" \
+    "$(awk -F= '$1 == "reason" { print $2; exit }' <<< "$vout") | $([[ -e $AU/st2 ]] && echo exists || echo gone)" \
+    "hash_mismatch | gone"
+
+  # 4. Symlink in source is rejected
+  make_fake_backend "$AU/bsym" "0.10.0"
+  rm -f "$AU/bsym/bin/codex-zsh/.zshenv"
+  ln -s /etc/hosts "$AU/bsym/bin/codex-zsh/.zshenv"
+  vout=$("$AU/tunlock-verify" --source "$AU/bsym" --staging "$AU/stsym" --installed-version 0.9.0 --public-key "$PUB_KEY" 2>&1 || true)
+  expect_eq "autoupdate verify: symlink in backend is rejected" \
+    "$(awk -F= '$1 == "reason" { print $2; exit }' <<< "$vout") | $([[ -e $AU/stsym ]] && echo exists || echo gone)" \
+    "file_missing | gone"
+
+  # 5. Wrong signature / missing signature / missing key
+  make_fake_backend "$AU/b2" "0.10.0"
+  vout=$("$AU/tunlock-verify" --source "$AU/b2" --staging "$AU/st3" --installed-version 0.9.0 --public-key "$OTHER_PUB_KEY" 2>&1 || true)
+  expect_eq "autoupdate verify: wrong key rejects signature" \
+    "$(awk -F= '$1 == "reason" { print $2; exit }' <<< "$vout")" "bad_signature"
+
+  rm -f "$AU/b2/MANIFEST.sig"
+  vout=$("$AU/tunlock-verify" --source "$AU/b2" --staging "$AU/st4" --installed-version 0.9.0 --public-key "$PUB_KEY" 2>&1 || true)
+  expect_eq "autoupdate verify: missing signature is rejected as unsigned" \
+    "$(awk -F= '$1 == "reason" { print $2; exit }' <<< "$vout")" "unsigned"
+
+  make_fake_backend "$AU/b3" "0.10.0"
+  vout=$("$AU/tunlock-verify" --source "$AU/b3" --staging "$AU/st5" --installed-version 0.9.0 2>&1 || true)
+  expect_eq "autoupdate verify: empty embedded key rejects update" \
+    "$(awk -F= '$1 == "reason" { print $2; exit }' <<< "$vout")" "no_key"
+
+  # 6. Downgrade and same-version are rejected
+  make_fake_backend "$AU/bold" "0.9.0"
+  vout=$("$AU/tunlock-verify" --source "$AU/bold" --staging "$AU/st6" --installed-version 0.10.0 --public-key "$PUB_KEY" 2>&1 || true)
+  expect_eq "autoupdate verify: downgrade is rejected" \
+    "$(awk -F= '$1 == "reason" { print $2; exit }' <<< "$vout")" "downgrade"
+
+  vout=$("$AU/tunlock-verify" --source "$AU/bold" --staging "$AU/st7" --installed-version 0.9.0 --public-key "$PUB_KEY" 2>&1 || true)
+  expect_eq "autoupdate verify: same version is rejected" \
+    "$(awk -F= '$1 == "reason" { print $2; exit }' <<< "$vout")" "same_version"
+
+  # 7. Guard tick with valid signed bundle stages and bootstraps tunlock.autoupdate
+  STUB=$(mktemp -d); export STUB; mkdir -p "$STUB/db" "$STUB/run" "$STUB/resolver"
+  echo direct > "$STUB/db/mode"
+  make_fake_backend "$AU/app-ok" "9.9.9"
+  TUNLOCK_TEST_PATH=$STUBS TUNLOCK_CONF=$F/good.conf TUNLOCK_STATE_DIR=$STUB/db TUNLOCK_RUN_DIR=$STUB/run TUNLOCK_RESOLVER_DIR=$STUB/resolver \
+    TUNLOCK_APP_BACKEND="$AU/app-ok" TUNLOCK_VERIFY_BIN="$AU/tunlock-verify" TUNLOCK_TEST_PUBKEY="$PUB_KEY" \
+    $T _guard-ticks 1 >/dev/null 2>&1
+  expect_eq "autoupdate guard: valid signed newer bundle stages and launches launchd job" \
+    "$(grep -c 'bootstrap system .*/autoupdate.plist' "$STUB/launchctl.log" 2>/dev/null || echo 0) | $(test -x "$STUB/db/staging/install.sh" && echo staged)" \
+    "1 | staged"
+
+  # 8. autoupdate-apply preserves --user, --sudoers, --confirm-off and cleans up staging
+  printf 'USER_NAME=alice\nSUDOERS=1\nCONFIRM_OFF=1\n' > "$STUB/db/install.env"
+  TUNLOCK_AUTOUPDATE_RECORD="$STUB/install-args" \
+    TUNLOCK_TEST_PATH=$STUBS TUNLOCK_CONF=$F/good.conf TUNLOCK_STATE_DIR=$STUB/db TUNLOCK_RUN_DIR=$STUB/run \
+    $T autoupdate-apply >/dev/null 2>&1
+  expect_eq "autoupdate apply: preserves user, sudoers, confirm-off and records updated status" \
+    "$(cat "$STUB/install-args") | $(awk -F= '$1 == "state" { print $2 }' "$STUB/db/autoupdate-status") | $([[ -e $STUB/db/staging ]] && echo left || echo clean)" \
+    "ARGS:--user alice --sudoers --confirm-off | updated | clean"
+  rm -rf "$STUB"
+
+  # 9. Guard tick with unsigned bundle does not launch installer and records failure
+  STUB=$(mktemp -d); export STUB; mkdir -p "$STUB/db" "$STUB/run" "$STUB/resolver"
+  echo direct > "$STUB/db/mode"
+  make_fake_backend "$AU/app-unsigned" "9.9.9"
+  rm -f "$AU/app-unsigned/MANIFEST.sig"
+  TUNLOCK_TEST_PATH=$STUBS TUNLOCK_CONF=$F/good.conf TUNLOCK_STATE_DIR=$STUB/db TUNLOCK_RUN_DIR=$STUB/run TUNLOCK_RESOLVER_DIR=$STUB/resolver \
+    TUNLOCK_APP_BACKEND="$AU/app-unsigned" TUNLOCK_VERIFY_BIN="$AU/tunlock-verify" TUNLOCK_TEST_PUBKEY="$PUB_KEY" \
+    $T _guard-ticks 1 >/dev/null 2>&1
+  expect_eq "autoupdate guard: unsigned bundle is not installed and records reason" \
+    "$(grep -c 'bootstrap system .*/autoupdate.plist' "$STUB/launchctl.log" 2>/dev/null || echo 0) | $(awk -F= '$1 == "reason" { print $2 }' "$STUB/db/autoupdate-status")" \
+    "0 | unsigned"
+  rm -rf "$STUB"
+
+  # 10. Guard tick with downgrade does not launch installer and records downgrade
+  STUB=$(mktemp -d); export STUB; mkdir -p "$STUB/db" "$STUB/run" "$STUB/resolver"
+  echo direct > "$STUB/db/mode"
+  make_fake_backend "$AU/app-old" "0.0.1"
+  TUNLOCK_TEST_PATH=$STUBS TUNLOCK_CONF=$F/good.conf TUNLOCK_STATE_DIR=$STUB/db TUNLOCK_RUN_DIR=$STUB/run TUNLOCK_RESOLVER_DIR=$STUB/resolver \
+    TUNLOCK_APP_BACKEND="$AU/app-old" TUNLOCK_VERIFY_BIN="$AU/tunlock-verify" TUNLOCK_TEST_PUBKEY="$PUB_KEY" \
+    $T _guard-ticks 1 >/dev/null 2>&1
+  expect_eq "autoupdate guard: downgrade is skipped without launching installer" \
+    "$(grep -c 'bootstrap system .*/autoupdate.plist' "$STUB/launchctl.log" 2>/dev/null || echo 0) | $(awk -F= '$1 == "reason" { print $2 }' "$STUB/db/autoupdate-status")" \
+    "0 | downgrade"
+  rm -rf "$STUB"
+
+  # 11. Failing staged installer records install_failed and cleans up staging
+  STUB=$(mktemp -d); export STUB; mkdir -p "$STUB/db" "$STUB/run"
+  make_fake_backend "$AU/app-fail" "9.9.9" 'echo "install: bad config" >&2; exit 1'
+  "$AU/tunlock-verify" --source "$AU/app-fail" --staging "$STUB/db/staging" --installed-version 0.1.0 --public-key "$PUB_KEY" >/dev/null
+  printf 'state=updating\nversion=9.9.9\nmanifest_sha256=abc\nstarted=1\n' > "$STUB/run/autoupdate"
+  printf 'USER_NAME=alice\nSUDOERS=0\nCONFIRM_OFF=0\n' > "$STUB/db/install.env"
+  rc=0
+  TUNLOCK_TEST_PATH=$STUBS TUNLOCK_CONF=$F/good.conf TUNLOCK_STATE_DIR=$STUB/db TUNLOCK_RUN_DIR=$STUB/run \
+    $T autoupdate-apply >/dev/null 2>&1 || rc=$?
+  expect_eq "autoupdate apply: installer failure is recorded with detail and staging is cleaned" \
+    "$rc | $(awk -F= '$1 == "reason" { print $2 }' "$STUB/db/autoupdate-status") | $(awk -F= '$1 == "detail" { print $2 }' "$STUB/db/autoupdate-status") | $([[ -e $STUB/db/staging ]] && echo left || echo clean)" \
+    "1 | install_failed | install: bad config | clean"
+  rm -rf "$STUB" "$AU"
+elif [[ ${GITHUB_ACTIONS:-} == true ]]; then ko "autoupdate tests" "no swiftc on the CI runner"
+else echo "skip autoupdate tests (no swiftc)"; fi
+
 # The app's config model (Swift), when a Swift compiler is around.
 if command -v swiftc >/dev/null; then
   while IFS= read -r line; do
