@@ -131,6 +131,13 @@ cp -R build/Tunlock.app /Applications/ && open /Applications/Tunlock.app
    service did not start and whether protection holds now, with the installer's
    message below. If the previous guard stops and no replacement reports its
    state, the status says **Service not running**.
+   If the installed service is not running when Tunlock opens (for example
+   after a restart), the app starts it itself with one administrator prompt and
+   shows **Starting the service** meanwhile; the menu also has **Start service**.
+   If macOS has switched Tunlock's background items off, the menu says so and
+   **Open Login Items** takes you to the setting: under **Allow in the
+   Background**, turn on the items named “bash”. Otherwise the service does not
+   start after a restart.
 5. Flip the switch in the menu bar. If AI apps are still running when you
    switch off, confirm or cancel in the Tunlock panel.
 
@@ -423,6 +430,7 @@ tunlock run -- claude # start a command only after a fresh check of the exit (ex
 tunlock status        # SSH, verified exit IP, pf state, why it is blocked  (--porcelain for scripts)
 sudo tunlock test     # live leak test: PASS / FAIL / SKIP per check, then what is UNCONFIRMED here
 tunlock doctor        # check the installation
+tunlock start         # start the installed guard if launchd lost it; a running guard is left alone
 ```
 
 `on` succeeds only when the guard confirms protection for this very request.

@@ -47,6 +47,7 @@ struct MenuView: View {
             postUpdateSettingsCard
             if model.mode == "protected", model.exitIsForeign { foreignExitCard }
             if model.mode == "protected", model.reason == "proxy_auth" { proxyAuthCard }
+            if model.backgroundBlocked || (v == .notRunning && !model.isAutoUpdating) { serviceCard(v) }
             if v == .notSetUp {
                 Button {
                     Windows.shared.showSettings()
@@ -248,6 +249,41 @@ struct MenuView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(Shape.card().fill(Color.orange.opacity(0.12)))
         }
+    }
+
+    /// The guard is down or macOS will not start it after a restart (#144):
+    /// say why and offer the one action that fixes it.
+    private func serviceCard(_ v: Verdict) -> some View {
+        HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                if model.backgroundBlocked {
+                    Text(L("macOS turned off Tunlock's background service", "macOS отключила фоновую службу Tunlock"))
+                        .font(.callout.weight(.medium))
+                    Text(L("It will not start after a restart. In Login Items, under Allow in the Background, turn on the items named “bash”.",
+                           "После перезагрузки она не запустится. В «Объектах входа» в разделе «Разрешить в фоновом режиме» включите пункты «bash»."))
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                } else {
+                    Text(L("The background service is not running", "Фоновая служба не запущена"))
+                        .font(.callout.weight(.medium))
+                    Text(L("Start it here. macOS asks for an administrator password.",
+                           "Запустите её здесь. macOS спросит пароль администратора."))
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            Spacer(minLength: 4)
+            VStack(alignment: .trailing, spacing: 6) {
+                if model.backgroundBlocked {
+                    Button(L("Open Login Items", "Открыть объекты входа")) { model.openLoginItems() }
+                }
+                if v == .notRunning {
+                    Button(L("Start service", "Запустить службу")) { model.startServiceNow() }
+                        .disabled(model.busy != nil)
+                }
+            }
+        }
+        .padding(Shape.cardPadding)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Shape.card().fill(Color.red.opacity(0.10)))
     }
 
     /// The proxy rejected credentials: offer a direct jump to the form (#76).
