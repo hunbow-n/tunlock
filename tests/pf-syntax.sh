@@ -10,6 +10,7 @@ trap 'rm -f "$conf"' EXIT
   cat tests/fixtures/good.conf
   echo 'BYPASS_NETS="192.168.0.0/24"'
   echo 'BYPASS_DNS="corp.example=172.16.5.2"'
+  echo 'ALLOW_AWDL=yes'
   echo 'JUMP_HOST=198.51.100.7'
 } > "$conf"
 fail=0

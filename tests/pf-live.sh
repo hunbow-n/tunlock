@@ -65,6 +65,9 @@ pfctl -sr 2>/dev/null | grep -F 'anchor "com.apple/*"' >/dev/null || pfctl -f /e
 python3 -m http.server 18080 --bind 127.0.0.1 >/dev/null 2>&1 & WEB=$!
 sleep 1
 
+echo "== pfctl syntax check (all phases, cascade, exceptions, AWDL)"
+bash tests/pf-syntax.sh && ok "pfctl parses all generated rule sets" || ko "pfctl parses all generated rule sets"
+
 echo "== tunlock block phase loaded into the real pf"
 TUNLOCK_CONF=$CONF $T render-rules block "" | pfctl -a "$ANCHOR" -f - 2>&1 | grep -v ALTQ
 TOKEN=$(pfctl -E 2>&1 | awk '/Token/ { print $NF }')

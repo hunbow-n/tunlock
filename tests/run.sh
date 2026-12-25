@@ -100,6 +100,15 @@ rm -rf "$tmpb" "$rd"
 bad_conf "a network without a prefix" "BYPASS_NETS=192.168.0.0"
 bad_conf "a too wide network" "BYPASS_NETS=0.0.0.0/0"
 bad_conf "a DNS rule without a server" "BYPASS_DNS=corp.example"
+# #145: wireless Continuity Camera needs link-local IPv6 on awdl0, only behind a verified tunnel.
+tmpa=$(mktemp); { cat "$F/good.conf"; echo ALLOW_AWDL=yes; } > "$tmpa"
+expect_eq "awdl: link-local IPv6 and mDNS pass on awdl0 in the open phase" \
+  "$(TUNLOCK_CONF=$tmpa $T render-rules open utun7 en0 | grep -c -e 'pass quick on awdl0 inet6 proto { tcp udp } from fe80::/10 to fe80::/10 no state' -e 'pass quick on awdl0 inet6 proto udp from fe80::/10 to ff02::fb port 5353 no state')" "2"
+expect_eq "awdl: nothing passes on awdl0 before the exit is verified" \
+  "$(TUNLOCK_CONF=$tmpa $T render-rules probe utun7 en0 | grep -c awdl0) $(TUNLOCK_CONF=$tmpa $T render-rules block "" en0 | grep -c awdl0)" "0 0"
+expect_eq "awdl: off by default" "$($T render-rules open utun7 en0 | grep -c awdl0)" "0"
+rm -f "$tmpa"
+bad_conf "ALLOW_AWDL other than yes or no" "ALLOW_AWDL=maybe"
 bad_conf "a DNS rule with a path in the domain" "BYPASS_DNS=../../etc/x=192.168.0.1"
 
 # ---- guard against stubbed pfctl/route/curl/nc (regressions from review)

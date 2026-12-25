@@ -300,6 +300,7 @@ The app writes `/usr/local/etc/tunlock.conf`. You can also edit it by hand; see
 | `SINGBOX_OUTBOUND` | built-in TUN: root-only JSON file with the sing-box outbound tagged `proxy`; not needed with an SSH `-D` forward |
 | `TUN_SERVICE` | VPN name from `scutil --nc list` (e.g. `Karing`) to start and stop with Tunlock. When an update of the TUN app registers the VPN under a new name and the configured service can no longer start, Tunlock controls the new one: only a single `<name> (…)` service of the same app, chosen by its UUID |
 | `BYPASS_NETS`, `BYPASS_DNS` | exceptions: networks reached directly, and DNS servers per domain |
+| `ALLOW_AWDL` | `yes`: nearby Apple devices (wireless Continuity Camera) over AWDL while the tunnel is verified |
 | `EXPECTED_EGRESS` | the pinned exit IP, or `any` to accept any IP (then a country is required) |
 | `EXPECTED_COUNTRY` | two-letter country the exit must be in, e.g. `US`; optional with a pinned IP |
 | `PROBE_URL`, `PROBE_INTERVAL` | the exit check: asked where (an IPv4 literal), how often |
@@ -364,6 +365,12 @@ Wi-Fi/Ethernet gateway, even while a TUN app holds the default route. The
 public internet stays locked to the tunnel. DNS rules become
 `/etc/resolver/<domain>` files. Routes and files Tunlock did not create are
 never touched.
+
+For an iPhone as a wireless camera (Continuity Camera), turn on **Allow nearby
+Apple devices (AWDL)** in the exceptions (`ALLOW_AWDL=yes`). Tunlock then
+allows only link-local IPv6 and multicast DNS on Apple's peer-to-peer Wi-Fi
+(`awdl0`), and only while the exit is verified; the internet stays locked to
+the tunnel.
 </details>
 
 <details>
