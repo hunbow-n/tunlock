@@ -126,6 +126,19 @@ evaluated earlier would decide first and hide what tunlock does.
     new settings must stay, with no rollback. Repeat twice: after `sudo rm /var/db/tunlock/last-good.conf` (nothing
     to restore), and with the TUN app off (the previous settings fail too).
     Both times the status must stay `BLOCKED` and the app must say what happened.
+15. **Held sessions (`tunlock run --hold`, #151).** On a separate test Mac in
+    `PROTECTED` mode, start a held command that continuously probes IPv4, IPv6
+    and DNS from both the process and a child process (for example:
+    `tunlock run --hold -- sh -c '(while :; do curl -4s --max-time 2 https://1.1.1.1/cdn-cgi/trace; curl -6s --max-time 2 https://1.1.1.1/cdn-cgi/trace; dig +time=1 +tries=1 example.com; sleep 0.2; done) & wait'`).
+    Verify `tunlock status --porcelain` shows `held=1` and `config=<sha256>`.
+    Run `tunlock direct` and `tunlock direct --force`: both must refuse with
+    `held_runs` and leave PF rules untouched. Repeat with a config change via
+    `install.sh --config <other>` without `--end-held`: it must refuse with
+    `held_runs`. Then turn protection off via `tunlock direct --end-held`, and
+    repeat the run turning protection off via the app's **End 1 session and
+    turn off** action while capturing physical-interface traffic (`tcpdump -i en0`).
+    Both the held process and its child must terminate before PF rules are
+    removed, with no direct IPv4, IPv6 or DNS packets leaving on `en0`.
 
 ## Results
 

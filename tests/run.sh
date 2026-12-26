@@ -1285,7 +1285,7 @@ rm -rf "$STUB"
 # ---- install: --confirm-off keeps off behind the password even with --sudoers (#60)
 eval "$(sed -n '/^sudoers_entry()/,/^}/p' install.sh)"
 expect_eq "sudoers lets off and direct run without a password by default" \
-  "$(sudoers_entry me /t 0)" "me ALL=(root) NOPASSWD: /t protect, /t on, /t test, /t direct, /t off"
+  "$(sudoers_entry me /t 0)" "me ALL=(root) NOPASSWD: /t protect, /t on, /t test, /t direct, /t direct --end-held, /t off, /t off --end-held"
 expect_eq "sudoers with --confirm-off leaves off and direct out" \
   "$(sudoers_entry me /t 1)" "me ALL=(root) NOPASSWD: /t protect, /t on, /t test"
 
@@ -1752,6 +1752,116 @@ SWIFT
   rm -rf "$STUB" "$AU"
 elif [[ ${GITHUB_ACTIONS:-} == true ]]; then ko "autoupdate tests" "no swiftc on the CI runner"
 else echo "skip autoupdate tests (no swiftc)"; fi
+
+# ---- held runs: tunlock run --hold, direct --end-held, config switch refusal (#151)
+# 1. status --porcelain reports held and config
+guard_setup; gt 1
+h_conf_hash=$(shasum -a 256 < "$STUB/conf" | awk '{ print $1 }')
+h_porcelain=$(TUNLOCK_TEST_PATH=$STUBS TUNLOCK_CONF=$STUB/conf TUNLOCK_STATE_DIR=$STUB/db TUNLOCK_RUN_DIR=$STUB/run $T status --porcelain)
+expect_eq "status --porcelain reports held=0 and active config hash" \
+  "$(awk -F= '$1 == "held" { print $2 }' <<< "$h_porcelain") | $(awk -F= '$1 == "config" { print $2 }' <<< "$h_porcelain")" \
+  "0 | $h_conf_hash"
+rm -rf "$STUB"
+
+# 2. run --hold registers pid/pgid/uid/start/config in HELD_DIR; plain direct refuses with held_runs
+guard_setup; echo AI_NETS=none >> "$STUB/conf"; gt 1
+h_conf_hash=$(shasum -a 256 < "$STUB/conf" | awk '{ print $1 }')
+(
+  TUNLOCK_TEST_PATH=$STUBS TUNLOCK_CONF=$STUB/conf TUNLOCK_STATE_DIR=$STUB/db TUNLOCK_RUN_DIR=$STUB/run \
+    $T run --hold --quiet --timeout 5 -- /bin/bash -c 'echo $$ > "$1"; sleep 30' _ "$STUB/held.pid" > "$STUB/run.out" 2>&1
+) &
+h_bg=$!
+for (( i = 0; i < 40; i++ )); do
+  [[ -s $STUB/held.pid ]] && break
+  gt 1; sleep 0.2
+done
+h_pid=$(cat "$STUB/held.pid" 2>/dev/null || true)
+h_porcelain=$(TUNLOCK_TEST_PATH=$STUBS TUNLOCK_CONF=$STUB/conf TUNLOCK_STATE_DIR=$STUB/db TUNLOCK_RUN_DIR=$STUB/run $T status --porcelain)
+expect_eq "run --hold: registers held session and status --porcelain reports held=1 and config" \
+  "$([[ -n $h_pid && -f $STUB/run/held/$h_pid ]] && echo rec || echo missing) | $(awk -F= '$1 == "held" { print $2 }' <<< "$h_porcelain") | $(awk -F= '$1 == "config" { print $2 }' <<< "$h_porcelain")" \
+  "rec | 1 | $h_conf_hash"
+
+# Record survives guard restart (fresh _guard-ticks invocation)
+gt 1
+expect_eq "held: live record survives guard restart" "$(st held)" "1"
+
+# direct without --end-held refuses with held_runs and leaves pf rules untouched
+h_anchor_before=$(cat "$STUB/anchor")
+h_rc=0
+h_out=$(TUNLOCK_TEST_PATH=$STUBS TUNLOCK_CONF=$STUB/conf TUNLOCK_STATE_DIR=$STUB/db TUNLOCK_RUN_DIR=$STUB/run $T direct --force 2>&1) || h_rc=$?
+expect_eq "direct: refuses with held_runs even with --force and leaves pf unchanged" \
+  "$h_rc | $(grep -c 'held_runs' <<< "$h_out") | $([[ $(cat "$STUB/anchor") == "$h_anchor_before" ]] && echo same || echo changed) | $(cat "$STUB/db/mode")" \
+  "1 | 1 | same | protected"
+
+# Even if mode=direct is written directly to state, guard_tick refuses and restores protected
+echo direct > "$STUB/db/mode"; gt 1
+expect_eq "guard: refuses direct mode while held session is alive and restores protected" \
+  "$(st mode) | $(st refused) | $(cat "$STUB/db/mode") | $([[ $(cat "$STUB/anchor") == "$h_anchor_before" ]] && echo same || echo changed)" \
+  "protected | held_runs | protected | same"
+
+# Changing config hash: _held-check refuses for a different hash, allows the same hash
+h_other_hash=0000000000000000000000000000000000000000000000000000000000000000
+h_same_rc=0; h_same_n=$(TUNLOCK_TEST_PATH=$STUBS TUNLOCK_CONF=$STUB/conf TUNLOCK_RUN_DIR=$STUB/run $T _held-check --config-hash "$h_conf_hash") || h_same_rc=$?
+h_diff_rc=0; h_diff_n=$(TUNLOCK_TEST_PATH=$STUBS TUNLOCK_CONF=$STUB/conf TUNLOCK_RUN_DIR=$STUB/run $T _held-check --config-hash "$h_other_hash") || h_diff_rc=$?
+expect_eq "held: config hash check allows matching config and refuses different config" \
+  "$h_same_rc:$h_same_n | $h_diff_rc:$h_diff_n" "0:0 | 1:1"
+
+# Guard fails closed if started with a different config while a held session from old config is alive
+cp "$STUB/conf" "$STUB/conf2"; echo "# changed" >> "$STUB/conf2"
+TUNLOCK_TEST_PATH=$STUBS TUNLOCK_CONF=$STUB/conf2 TUNLOCK_STATE_DIR=$STUB/db TUNLOCK_RUN_DIR=$STUB/run TUNLOCK_RESOLVER_DIR=$STUB/resolver \
+  $T _guard-ticks 1 >/dev/null 2>&1
+expect_eq "guard: different config with live held session from old hash stays blocked with held_runs" \
+  "$(st phase) | $(st reason)" "block | held_runs"
+
+kill -KILL -- "-$h_pid" 2>/dev/null || true
+wait "$h_bg" 2>/dev/null || true
+gt 1
+expect_eq "held: dead session is pruned automatically" \
+  "$(st held) | $([[ -e $STUB/run/held/$h_pid ]] && echo left || echo pruned)" "0 | pruned"
+rm -rf "$STUB"
+
+# 3. direct --end-held terminates process group (SIGTERM -> SIGKILL -> verify -> pf_flush)
+guard_setup; echo AI_NETS=none >> "$STUB/conf"; gt 1
+(
+  TUNLOCK_TEST_PATH=$STUBS TUNLOCK_CONF=$STUB/conf TUNLOCK_STATE_DIR=$STUB/db TUNLOCK_RUN_DIR=$STUB/run \
+    $T run --hold --quiet --timeout 5 -- /bin/bash -c 'trap "" TERM; sleep 30 & echo $$ > "$1"; wait' _ "$STUB/held.pid" > "$STUB/run.out" 2>&1
+) &
+h_bg=$!
+for (( i = 0; i < 40; i++ )); do
+  [[ -s $STUB/held.pid ]] && break
+  gt 1; sleep 0.2
+done
+h_pid=$(cat "$STUB/held.pid" 2>/dev/null || true)
+h_log=$STUB/order.log; : > "$h_log"
+printf 'req-end end-held\n' > "$STUB/db/request"
+echo direct > "$STUB/db/mode"
+TUNLOCK_TEST_PATH=$STUBS TUNLOCK_CONF=$STUB/conf TUNLOCK_STATE_DIR=$STUB/db TUNLOCK_RUN_DIR=$STUB/run TUNLOCK_RESOLVER_DIR=$STUB/resolver \
+  TUNLOCK_TEST_TERM_WAIT=1 TUNLOCK_TEST_KILL_WAIT=2 TUNLOCK_TEST_HELD_LOG="$h_log" \
+  $T _guard-ticks 1 >/dev/null 2>&1
+wait "$h_bg" 2>/dev/null || true
+expect_eq "direct --end-held: ends SIGTERM-ignoring group via SIGKILL, verifies dead, then flushes pf" \
+  "$(tr '\n' '|' < "$h_log") | $(verdict) | $(st held)" \
+  "signal TERM $h_pid|signal KILL $h_pid|verified 0|pf_flush| | direct | 0"
+rm -rf "$STUB"
+
+# 4. PID reuse with different start time is rejected and pruned
+guard_setup; gt 1
+sleep 30 &
+h_reuse=$!
+mkdir -p "$STUB/run/held"
+printf 'pid=%s\npgid=%s\nuid=%s\nstart=Thu Jan  1 00:00:00 1970\nconfig=%s\n' \
+  "$h_reuse" "$h_reuse" "$(id -u)" "$(shasum -a 256 < "$STUB/conf" | awk '{ print $1 }')" > "$STUB/run/held/$h_reuse"
+gt 1
+expect_eq "held: record with mismatched start time (PID reuse) is discarded" \
+  "$(st held) | $([[ -e $STUB/run/held/$h_reuse ]] && echo left || echo pruned)" "0 | pruned"
+kill "$h_reuse" 2>/dev/null || true; wait "$h_reuse" 2>/dev/null || true
+rm -rf "$STUB"
+
+# 5. Plain tunlock run (without --hold) does not create a held record
+run_case : -- --quiet --timeout 5 -- /bin/bash -c 'echo ok'
+expect_eq "run: without --hold creates no held record" \
+  "$(cat "$STUB/run.rc") | $(find "$STUB/run/held" -mindepth 1 -maxdepth 1 2>/dev/null | wc -l | tr -d ' ')" "0 | 0"
+rm -rf "$STUB"
 
 # The app's config model (Swift), when a Swift compiler is around.
 if command -v swiftc >/dev/null; then

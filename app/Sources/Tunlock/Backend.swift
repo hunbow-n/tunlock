@@ -83,6 +83,18 @@ func applyFailureReport(output: String, saved: Bool, hadConfig: Bool, protection
         let fix = L("Fix the cause, then apply the settings again.",
                     "Устраните причину и примените настройки снова.")
         switch o.result {
+        case "held_runs":
+            let n = Int(o.values["held"] ?? "") ?? 0
+            let title = n > 0
+                ? L("Cannot apply new settings while \(n) protected \(n == 1 ? "session is" : "sessions are") running.",
+                    "Нельзя применить новые настройки, пока активны закреплённые сессии (\(n)).")
+                : L("Cannot apply new settings while protected sessions are running.",
+                    "Нельзя применить новые настройки, пока активны закреплённые сессии.")
+            return ApplyReport(title: title,
+                               now: protection,
+                               hint: L("End those sessions and apply again, or finish them first.",
+                                       "Завершите эти сессии и примените снова, либо дождитесь их завершения."),
+                               details: raw)
         case "rolled_back":
             return ApplyReport(title: L("The new settings did not work. Tunlock went back to the last settings with a verified exit.",
                                         "Новые настройки не заработали. Tunlock вернул последние настройки с подтверждённым выходом."),
@@ -106,6 +118,14 @@ func applyFailureReport(output: String, saved: Bool, hadConfig: Bool, protection
                                hint: L("The internet stays closed until the exit is verified. ", "Интернет закрыт, пока выход не подтвердится. ") + fix,
                                details: raw)
         }
+    }
+    if raw.contains("held_runs:") {
+        return ApplyReport(title: L("Cannot apply new settings while protected sessions are running.",
+                                    "Нельзя применить новые настройки, пока активны закреплённые сессии."),
+                           now: protection,
+                           hint: L("End those sessions and apply again, or finish them first.",
+                                   "Завершите эти сессии и примените снова, либо дождитесь их завершения."),
+                           details: raw)
     }
     // install.sh's reload_job names the launchd job that failed.
     let service = raw.range(of: #"tunlock\.[a-z]+(?= did not start)"#, options: .regularExpression).map { String(raw[$0]) }
@@ -259,12 +279,17 @@ func runAsAdmin(_ command: String) async -> RunResult {
 
 /// Runs an installed CLI command as root: without a password when the sudoers
 /// entry allows it, otherwise through the administrator prompt.
-func runCLIAsRoot(_ subcommand: String) async -> RunResult {
+func runCLIAsRoot(_ args: [String]) async -> RunResult {
     if FileManager.default.fileExists(atPath: Paths.sudoers) {
-        let r = await run("/usr/bin/sudo", ["-n", Paths.cli, subcommand])
+        let r = await run("/usr/bin/sudo", ["-n", Paths.cli] + args)
         if r.ok || !r.output.contains("password") { return r }
     }
-    return await runAsAdmin(shellQuote(Paths.cli) + " " + subcommand)
+    let command = ([Paths.cli] + args).map(shellQuote).joined(separator: " ")
+    return await runAsAdmin(command)
+}
+
+func runCLIAsRoot(_ subcommand: String) async -> RunResult {
+    await runCLIAsRoot([subcommand])
 }
 
 func backendVersion(atPath path: String) -> String? {

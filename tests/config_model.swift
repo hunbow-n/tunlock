@@ -190,6 +190,10 @@ enum ConfigModelTests {
         check("apply failure: nothing to go back to is said so",
               applyFailureReport(output: "tunlock-apply: result=not_verified reason=no_tun fallback=none", saved: true,
                                  hadConfig: true, protection: "").title.contains(L("no earlier verified settings", "более ранних подтверждённых настроек нет")))
+        let heldReport = applyFailureReport(output: "tunlock-apply: result=held_runs held=2\ninstall: held_runs: 2 held session(s)",
+                                            saved: false, hadConfig: true, protection: "P")
+        check("apply failure: held_runs names the blocked apply and keeps protection",
+              heldReport.title.contains("2") && heldReport.now == "P" && !heldReport.hint.isEmpty)
         let progress = ["phase": "verifying", "since": "100", "deadline": "220", "fallback": "1"]
         let statuses = { (s: [String: String], p: [String: String]) in applySteps(state: s, progress: p).map { "\($0.status)" }.joined(separator: " ") }
         check("apply steps: before the check begins only installing runs",

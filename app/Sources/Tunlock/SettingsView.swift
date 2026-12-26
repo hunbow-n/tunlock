@@ -38,6 +38,7 @@ struct SettingsView: View {
     @State private var proxyForm = ManagedProxyForm.fromInstalled()
     @State private var saving = false
     @State private var saveError: String?
+    @State private var heldSaveCount = 0
     @State private var ignoreNextFormChange = false
     @State private var saved = false
     @State private var confirmUninstall = false
@@ -69,12 +70,12 @@ struct SettingsView: View {
             }
         }
         .frame(width: 600, height: 620)
-        .onChange(of: config) { _ in saved = false; saveError = nil }
+        .onChange(of: config) { _ in saved = false; saveError = nil; heldSaveCount = 0 }
         .onChange(of: proxyForm) { _ in
             saved = false
-            if ignoreNextFormChange { ignoreNextFormChange = false } else { saveError = nil }
+            if ignoreNextFormChange { ignoreNextFormChange = false } else { saveError = nil; heldSaveCount = 0 }
         }
-        .onChange(of: proxySource) { _ in saved = false; saveError = nil }
+        .onChange(of: proxySource) { _ in saved = false; saveError = nil; heldSaveCount = 0 }
         .onReceive(NotificationCenter.default.publisher(for: .tunlockSettingsTab)) { note in
             if let next = note.object as? Tab { tab = next }
         }
@@ -878,7 +879,16 @@ struct SettingsView: View {
             if saving, !model.applyProgress.isEmpty { ApplyProgressView(model: model) }
             Spacer()
             if saving { ProgressView().controlSize(.small) }
-            Button(L("Save and apply", "Сохранить и применить"), action: save)
+            if heldSaveCount > 0 {
+                Button(role: .destructive) {
+                    save(endHeld: true)
+                } label: {
+                    Text(L("End \(heldSaveCount) \(heldSaveCount == 1 ? "session" : "sessions") and apply",
+                           "Завершить \(heldSaveCount) \(ruSessionsAcc(heldSaveCount)) и применить"))
+                }
+                .disabled(saving || saveBlocker != nil)
+            }
+            Button(L("Save and apply", "Сохранить и применить")) { save() }
                 .keyboardShortcut(.defaultAction)
                 .disabled(saving || saveBlocker != nil)
         }
@@ -1043,9 +1053,10 @@ struct SettingsView: View {
         }
     }
 
-    private func save() {
+    private func save(endHeld: Bool = false) {
         saving = true
         saveError = nil
+        heldSaveCount = 0
         let version = loadedDraft  // the draft being saved, fixed now: "Load" may change loadedDraft meanwhile
         var snapshot = config
         let outboundPlan: OutboundInstallPlan
@@ -1061,14 +1072,16 @@ struct SettingsView: View {
         Task {
             // Under protection a config whose exit fails is rolled back (#22).
             let report = await model.apply(snapshot, passwordless: passwordless, confirmOff: confirmOff,
-                                           verify: model.mode == "protected", outbound: outboundPlan)
+                                           verify: model.mode == "protected", endHeld: endHeld, outbound: outboundPlan)
             saving = false
             saved = report == nil
             // Show what is installed, not what was asked for.
             confirmOff = FileManager.default.fileExists(atPath: Paths.confirmOff)
             if let report {
                 let outcome = ApplyOutcome(output: report.details)
-                if outcome?.result == "rolled_back" {
+                if outcome?.result == "held_runs" || report.details.contains("held_runs:") {
+                    heldSaveCount = max(Int(outcome?.values["held"] ?? "") ?? model.heldCount, 1)
+                } else if outcome?.result == "rolled_back" {
                     // Rolled back to the last verified settings: clear rejected credentials
                     // so the form matches the restored working state.
                     let restored = ManagedProxyForm.fromInstalled()

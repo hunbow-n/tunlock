@@ -29,9 +29,13 @@ TUN_LABEL=tunlock.tun  # the built-in sing-box TUN (TUN_ENGINE=sing-box)
 AUTOUPDATE_LABEL=tunlock.autoupdate
 APP_BACKEND_DIR=/Applications/Tunlock.app/Contents/Resources/backend
 UPDATE_CHECK_INTERVAL=60
+HELD_TERM_WAIT=3
+HELD_KILL_WAIT=2
 if [[ -n ${TUNLOCK_TEST_PATH:-} && $EUID != 0 ]]; then
   APP_BACKEND_DIR=${TUNLOCK_APP_BACKEND:-$APP_BACKEND_DIR}
   UPDATE_CHECK_INTERVAL=${TUNLOCK_UPDATE_INTERVAL:-$UPDATE_CHECK_INTERVAL}
+  HELD_TERM_WAIT=${TUNLOCK_TEST_TERM_WAIT:-$HELD_TERM_WAIT}
+  HELD_KILL_WAIT=${TUNLOCK_TEST_KILL_WAIT:-$HELD_KILL_WAIT}
 fi
 TICK=2
 # Checks in a row a verified exit may miss before the tunnel closes.
@@ -895,6 +899,9 @@ write_state() {
     echo "bypass=${BYPASS_LIST[*]-}"
     echo "ai_nets=$(ai_closing && echo "${AI4[*]-} ${AI6[*]-}" | xargs)"
     echo "ai_closed=$G_AI_CLOSED"
+    echo "held=${G_HELD:-0}"
+    echo "config=${G_CONF_HASH:-}"
+    echo "refused=${G_REFUSED:-}"
     echo "reason=$(guard_reason)"
   } > "$tmp"
   chmod 644 "$tmp"
@@ -920,6 +927,7 @@ guard_reason() {
   elif [[ $G_PF_ENABLED != 1 ]]; then echo pf_disabled
   elif [[ $G_PF_REACHABLE != 1 ]]; then echo pf_unreachable
   elif (( ${G_PF_RULES:-0} <= 0 )); then echo pf_no_rules
+  elif (( ${G_HELD_MISMATCH:-0} > 0 )); then echo held_runs
   elif [[ $G_PHASE == open ]]; then echo ok
   elif [[ $G_PHASE != block && $G_PHASE != probe ]]; then echo unknown
   elif [[ ${G_SLEEPING:-0} == 1 ]]; then echo sleep
@@ -941,7 +949,7 @@ guard_reason() {
 
 guard_sync_rules() {
   local want rules
-  if [[ -z $G_TUN ]]; then want=block
+  if [[ -z $G_TUN ]] || (( ${G_HELD_MISMATCH:-0} > 0 )); then want=block
   # Never open while connections from before protection may still be alive.
   elif [[ $G_EGRESS_OK == 1 && $G_ARMED == 1 ]]; then want=open
   else want=probe
@@ -1078,11 +1086,11 @@ guard_set_tun() {
 }
 
 guard_tick() {
-  local now ip req
+  local now ip req='' req_opt=''
   now=$(date +%s)
   # Read the CLI's request id before the mode: the CLI writes the mode first,
   # so an id seen here always comes with its mode. Echoed as ack in the state.
-  req=$(cat "$STATE_DIR/request" 2>/dev/null || true)
+  read -r req req_opt < "$STATE_DIR/request" 2>/dev/null || true
   # A long gap between ticks means the Mac slept. The TUN client may have
   # reconnected elsewhere under the same utun, so verify egress again.
   if (( G_LAST_TICK > 0 && now - G_LAST_TICK > 10 )) && [[ $G_EGRESS_OK == 1 ]]; then
@@ -1092,7 +1100,10 @@ guard_tick() {
   G_LAST_TICK=$now
   G_MODE=$(read_mode)
   G_ACK_NEXT=$req
+  G_REFUSED=''
   G_PROBED=0 G_PROBE_MISSED=0
+  G_HELD=$(held_count)
+  G_HELD_MISMATCH=$(held_count "$G_CONF_HASH")
   checks_take
   G_ERROR=''
   G_WARNING=''
@@ -1117,6 +1128,28 @@ guard_tick() {
   if (( now - G_ENTRY_AT >= 15 )); then
     G_ENTRY_AT=$now
     if entry_up; then G_ENTRY=up; else G_ENTRY=down; fi
+  fi
+
+  if [[ $G_MODE == direct ]]; then
+    G_HELD=$(held_count)
+    if (( G_HELD > 0 )); then
+      if [[ $req_opt == end-held ]]; then
+        log "direct mode: ending $G_HELD held session(s) before removing rules"
+        if held_terminate; then
+          G_HELD=$(held_count)
+        else
+          G_HELD=$(held_count)
+          log "direct mode: held session(s) did not exit; keeping protection on"
+          (umask 022; echo protected > "$STATE_DIR/mode") 2>/dev/null || true
+          G_MODE=protected G_REFUSED=held_runs
+          G_ERROR="held sessions did not exit; rules kept"
+        fi
+      else
+        log "direct mode refused: $G_HELD held session(s) still running (held_runs)"
+        (umask 022; echo protected > "$STATE_DIR/mode") 2>/dev/null || true
+        G_MODE=protected G_REFUSED=held_runs
+      fi
+    fi
   fi
 
   if [[ $G_MODE == direct ]]; then
@@ -1364,6 +1397,7 @@ guard_init() {
   G_ENTRY=unknown G_ENTRY_AT=0 G_SLEEPING=0 G_WARNING='' G_PHYS='' G_NET='' G_EGRESS_COUNTRY='' G_ACK_NEXT='' G_CONFLICT=''
   G_SVC_AT=0 G_SVC_LEFT=3 G_SVC_CHECK_AT=0 G_SVC_WARN='' G_SVC_HELD='' G_AI_CLOSED=0 G_AI_WARNED='' G_WAKE_AT=0
   G_EGRESS_MISSES=0 G_PROBE_MISSED=0 G_PROXY_AUTH=0 G_GOOD_SAVED=0 G_EXIT_IP='' G_EXIT_CC=''
+  G_HELD=0 G_HELD_MISMATCH=0 G_REFUSED=''
   G_UPDATE_CHECK_AT=0 G_UPDATE_RETRIES=0 G_UPDATE_RETRY_VER=''
   # tunlock-sleepwatch signals a sleep request: it cuts the pause between
   # ticks and a running exit check short, so the ack fits the helper's 5 s.
@@ -1388,17 +1422,177 @@ guard_init() {
 # for a probe: it changes no mode, rule or setting.
 CHECK_DIR=$RUN_DIR/check
 ANSWER_DIR=$RUN_DIR/answer
+HELD_DIR=$RUN_DIR/held
 CHECK_ID_RE='^[0-9a-f]{32}$'
 
 checks_init() {
   checks_dirs
   G_CHECKS='' G_CONF_HASH=$(conf_hash) G_OUTBOUND_HASH=$(outbound_hash)
+  G_HELD=$(held_count)
+  G_HELD_MISMATCH=$(held_count "$G_CONF_HASH")
 }
 
 # Recreated when missing; a failure only means tunlock run gets no answer.
 checks_dirs() {
-  { mkdir -p "$CHECK_DIR" "$ANSWER_DIR" && chmod 1733 "$CHECK_DIR" && chmod 755 "$ANSWER_DIR"; } 2>/dev/null \
+  { mkdir -p "$CHECK_DIR" "$ANSWER_DIR" "$HELD_DIR" && chmod 1733 "$CHECK_DIR" && chmod 755 "$ANSWER_DIR" "$HELD_DIR"; } 2>/dev/null \
     || log "cannot prepare the tunlock run check directories"
+}
+
+# ---- held runs (tunlock run --hold, #151)
+# Each record in HELD_DIR (root-owned, mode 644, cleared on reboot, survives
+# guard restarts) pins a process group started after a verified check.
+# direct and config changes refuse with held_runs while any held group lives,
+# unless --end-held explicitly terminates them and confirms exit before pf changes.
+held_proc_info() { # pid -> prints "uid pgid stat lstart" or returns 1
+  LC_ALL=C ps -o uid=,pgid=,stat=,lstart= -p "$1" 2>/dev/null \
+    | awk 'NR == 1 && NF >= 8 { sub(/^[[:space:]]+/, ""); sub(/[[:space:]]+$/, ""); print; found = 1 } END { exit !found }'
+}
+
+# Any non-zombie process in pgid owned by uid? Fail closed (return 0) if ps fails.
+held_pgrp_live() { # pgid uid
+  local pgid=$1 uid=$2 out
+  [[ $pgid =~ ^[0-9]+$ && $uid =~ ^[0-9]+$ ]] || return 1
+  out=$(LC_ALL=C ps -axo pgid=,uid=,stat= 2>/dev/null) || return 0
+  awk -v g="$pgid" -v u="$uid" '
+    $1 == g && $2 == u && substr($3, 1, 1) != "Z" { found = 1; exit }
+    END { exit !found }' <<< "$out"
+}
+
+held_register() { # pid uid conf_hash
+  local pid=$1 uid=$2 hash=$3 info p_uid p_pgid p_stat p_start tmp
+  [[ $pid =~ ^[0-9]+$ ]] && (( pid > 1 && pid != $$ )) || return 1
+  [[ $uid =~ ^[0-9]+$ ]] && (( uid == 0 || uid >= 500 )) || return 1
+  [[ $hash =~ ^[0-9a-f]{64}$ ]] || return 1
+  info=$(held_proc_info "$pid") || return 1
+  read -r p_uid p_pgid p_stat p_start <<< "$info"
+  [[ $p_uid == "$uid" && $p_pgid == "$pid" && $p_stat != Z* && -n $p_start ]] || return 1
+  mkdir -p "$HELD_DIR" 2>/dev/null || return 1
+  chmod 755 "$HELD_DIR" 2>/dev/null || true
+  tmp=$HELD_DIR/.$pid.$$
+  {
+    printf 'pid=%s\n' "$pid"
+    printf 'pgid=%s\n' "$p_pgid"
+    printf 'uid=%s\n' "$uid"
+    printf 'start=%s\n' "$p_start"
+    printf 'config=%s\n' "$hash"
+  } > "$tmp" 2>/dev/null || { rm -f "$tmp" 2>/dev/null || true; return 1; }
+  chmod 644 "$tmp" 2>/dev/null && mv -f "$tmp" "$HELD_DIR/$pid" 2>/dev/null || { rm -f "$tmp" 2>/dev/null || true; return 1; }
+}
+
+# Prints "pid pgid uid config" if the record is live; prunes stale records.
+held_record_live() { # file
+  local f=$1 pid='' pgid='' uid='' start='' cfg='' k v info p_uid p_pgid p_stat p_start
+  [[ -f $f && ! -L $f ]] || return 1
+  while IFS='=' read -r k v; do
+    case $k in
+      pid) pid=$v ;;
+      pgid) pgid=$v ;;
+      uid) uid=$v ;;
+      start) start=$v ;;
+      config) cfg=$v ;;
+    esac
+  done < "$f" 2>/dev/null || return 1
+  if [[ ! $pid =~ ^[0-9]+$ || ! $pgid =~ ^[0-9]+$ || ! $uid =~ ^[0-9]+$ || -z $start ]] || (( pid <= 1 || pgid != pid )); then
+    rm -f "$f" 2>/dev/null || true
+    return 1
+  fi
+  if info=$(held_proc_info "$pid"); then
+    read -r p_uid p_pgid p_stat p_start <<< "$info"
+    if [[ $p_start == "$start" && $p_uid == "$uid" ]]; then
+      if [[ $p_stat != Z* ]] || held_pgrp_live "$pgid" "$uid"; then
+        printf '%s %s %s %s\n' "$pid" "$pgid" "$uid" "$cfg"
+        return 0
+      fi
+    fi
+    # Different start time/uid (PID reused) or zombie with no live descendants.
+    rm -f "$f" 2>/dev/null || true
+    return 1
+  fi
+  # Leader exited: keep the hold alive if any non-zombie descendant remains in pgid.
+  if held_pgrp_live "$pgid" "$uid"; then
+    printf '%s %s %s %s\n' "$pid" "$pgid" "$uid" "$cfg"
+    return 0
+  fi
+  rm -f "$f" 2>/dev/null || true
+  return 1
+}
+
+# Lists live held records ("pid pgid uid config"), optionally excluding those
+# whose config hash matches $1.
+held_live() { # [exclude_config_hash]
+  local exclude=${1:-} f name rec pid pgid uid cfg
+  [[ -d $HELD_DIR ]] || return 0
+  for f in "$HELD_DIR"/*; do
+    [[ -e $f ]] || continue
+    name=${f##*/}
+    [[ $name =~ ^[0-9]+$ ]] || continue
+    rec=$(held_record_live "$f") || continue
+    read -r pid pgid uid cfg <<< "$rec"
+    [[ -n $exclude && $cfg == "$exclude" ]] && continue
+    printf '%s\n' "$rec"
+  done
+}
+
+held_count() { # [exclude_config_hash]
+  local n=0 line
+  while IFS= read -r line; do
+    [[ -z $line ]] || n=$((n + 1))
+  done < <(held_live "${1:-}")
+  echo "$n"
+}
+
+held_signal() { # sig pgid
+  local sig=$1 pgid=$2
+  [[ $pgid =~ ^[0-9]+$ ]] && (( pgid > 1 )) || return 1
+  if [[ -n ${TUNLOCK_TEST_PATH:-} && $EUID != 0 && -n ${TUNLOCK_TEST_HELD_LOG:-} ]]; then
+    echo "signal $sig $pgid" >> "$TUNLOCK_TEST_HELD_LOG"
+  fi
+  kill "-$sig" -- "-$pgid" 2>/dev/null || true
+}
+
+# Terminates live held process groups (SIGTERM, grace wait, SIGKILL, verify).
+# Returns 0 only when all matching groups are confirmed gone.
+held_terminate() { # [exclude_config_hash]
+  local exclude=${1:-} rec pid pgid uid cfg
+  local -a live=()
+  while IFS= read -r rec; do
+    [[ -z $rec ]] || live+=("$rec")
+  done < <(held_live "$exclude")
+  (( ${#live[@]} == 0 )) && return 0
+
+  for rec in "${live[@]}"; do
+    read -r pid pgid uid cfg <<< "$rec"
+    held_signal TERM "$pgid"
+  done
+
+  local i steps=$(( HELD_TERM_WAIT * 10 ))
+  for (( i = 0; i < steps; i++ )); do
+    (( $(held_count "$exclude") == 0 )) && break
+    sleep 0.1
+  done
+
+  live=()
+  while IFS= read -r rec; do
+    [[ -z $rec ]] || live+=("$rec")
+  done < <(held_live "$exclude")
+  if (( ${#live[@]} > 0 )); then
+    for rec in "${live[@]}"; do
+      read -r pid pgid uid cfg <<< "$rec"
+      held_signal KILL "$pgid"
+    done
+    steps=$(( HELD_KILL_WAIT * 10 ))
+    for (( i = 0; i < steps; i++ )); do
+      (( $(held_count "$exclude") == 0 )) && break
+      sleep 0.1
+    done
+  fi
+
+  local left
+  left=$(held_count "$exclude")
+  if [[ -n ${TUNLOCK_TEST_PATH:-} && $EUID != 0 && -n ${TUNLOCK_TEST_HELD_LOG:-} ]]; then
+    echo "verified $left" >> "$TUNLOCK_TEST_HELD_LOG"
+  fi
+  (( left == 0 ))
 }
 
 conf_hash() { shasum -a 256 < "$CONF" 2>/dev/null | awk '{ print $1 }'; }
@@ -1453,13 +1647,22 @@ checks_take() {
 }
 
 checks_scan() {
-  local f id uid n=0 out=''
+  local f id uid hold_pid body n=0 out=''
   while IFS= read -r -d '' f; do
     (( n++ < CHECK_PER_TICK )) || break
     id=${f##*/}
     if [[ $id =~ $CHECK_ID_RE && -f $f && ! -L $f ]]; then
       uid=$(stat -f %u "$f" 2>/dev/null || true)
-      if [[ $uid =~ ^[0-9]+$ ]] && (( uid == 0 || uid >= 500 )); then out+="$id:$uid"$'\n'; fi
+      if [[ $uid =~ ^[0-9]+$ ]] && (( uid == 0 || uid >= 500 )); then
+        hold_pid=''
+        if [[ -s $f ]]; then
+          body=$(head -c 64 "$f" 2>/dev/null || true)
+          if grep -qx 'hold=1' <<< "$body"; then
+            hold_pid=$(awk -F= '$1 == "pid" && $2 ~ /^[0-9]+$/ { print $2; exit }' <<< "$body")
+          fi
+        fi
+        out+="$id:$uid:$hold_pid"$'\n'
+      fi
     fi
     # Never recursive: a tree someone built in here is not ours to walk.
     if [[ -d $f && ! -L $f ]]; then rmdir "$f" 2>/dev/null || true; else rm -f "$f" 2>/dev/null || true; fi
@@ -1472,10 +1675,12 @@ checks_scan() {
 
 # After the tick: one answer per request, from this tick's own state.
 checks_answer() {
-  local c id uid tmp
+  local c id rest uid hold_pid tmp held_added=0
   find "$ANSWER_DIR" -type f -mmin +2 -delete 2>/dev/null || true
   for c in $G_CHECKS; do
-    id=${c%%:*} uid=${c#*:}
+    id=${c%%:*} rest=${c#*:}
+    uid=${rest%%:*} hold_pid=${rest#*:}
+    [[ $rest == *:* ]] || hold_pid=''
     tmp=$ANSWER_DIR/.$id
     # Never the end of the guard: a lost answer only times out that run.
     # The answer is written in one step whose failure is checked, and only
@@ -1483,12 +1688,19 @@ checks_answer() {
     local body
     # A run asks for a fresh answer: a missed check kept open for traffic
     # does not start a command.
-    local eok=$G_EGRESS_OK reason
+    local eok=$G_EGRESS_OK reason held_ok=0
     reason=$(guard_reason)
     if (( G_PROBE_MISSED )); then eok=0 reason=exit_no_answer; fi
+    if [[ -n $hold_pid && $G_MODE == protected && $G_PROBED == 1 && $eok == 1 && $reason == ok ]]; then
+      if held_register "$hold_pid" "$uid" "$G_CONF_HASH"; then
+        held_ok=1 held_added=1
+      else
+        eok=0 reason=hold_failed
+      fi
+    fi
     body=$(printf '%s\n' "id=$id" "uid=$uid" "at=$(date +%s)" "probed=$G_PROBED" "mode=$G_MODE" \
       "egress_ok=$eok" "egress_ip=$G_EGRESS_IP" "egress_country=$G_EGRESS_COUNTRY" \
-      "reason=$reason" "config=$G_CONF_HASH")
+      "reason=$reason" "config=$G_CONF_HASH" "held=$held_ok")
     if ( printf '%s\n' "$body" > "$tmp" ) 2>/dev/null && [[ -f $tmp && ! -L $tmp ]] \
       && chmod 644 "$tmp" 2>/dev/null && mv -f "$tmp" "$ANSWER_DIR/$id" 2>/dev/null; then
       :
@@ -1498,6 +1710,10 @@ checks_answer() {
     fi
   done
   G_CHECKS=''
+  if (( held_added )); then
+    G_HELD=$(held_count)
+    write_state
+  fi
 }
 
 # Starts tunlock-sleepwatch next to the guard when it is installed.
@@ -1906,11 +2122,19 @@ compute_verdict() {
 # Asks the guard for a mode and waits for its answer to this very request:
 # a fresh id is written after the mode, and only a state that echoes it
 # counts. A snapshot written before the command, however fresh, never does.
-request_mode() { # mode limit
-  local id i
+request_mode() { # mode limit [end_held]
+  local id i end_held=${3:-0}
   id=$(date +%s)-$$-$RANDOM
   mkdir -p "$STATE_DIR"
-  (umask 022; echo "$1" > "$STATE_DIR/mode"; echo "$id" > "$STATE_DIR/request.tmp")
+  (
+    umask 022
+    echo "$1" > "$STATE_DIR/mode"
+    if (( end_held )); then
+      printf '%s end-held\n' "$id" > "$STATE_DIR/request.tmp"
+    else
+      printf '%s\n' "$id" > "$STATE_DIR/request.tmp"
+    fi
+  )
   mv -f "$STATE_DIR/request.tmp" "$STATE_DIR/request"
   for (( i = 0; i < $2; i++ )); do
     [[ $(state_get ack) == "$id" ]] && return 0
@@ -2098,13 +2322,38 @@ check_off_ack() {
 
 # Exit 0 only when the guard answered this request with direct mode.
 cmd_direct() {
+  local force='' end_held=0 arg
+  for arg in "$@"; do
+    case $arg in
+      --force) force=--force ;;
+      --end-held) end_held=1 ;;
+      *) echo "tunlock direct: unknown option $arg" >&2; return 2 ;;
+    esac
+  done
   elevate direct "$@"
-  confirm_off "$@" || return 1
+  confirm_off "$force" || return 1
   load_config
   check_off_ack || return 1
+  local held_n
+  if (( ! end_held )); then
+    held_n=$(held_count)
+    if (( held_n > 0 )); then
+      echo "tunlock: held_runs: $held_n held session(s) still running; run: tunlock direct --end-held" >&2
+      return 1
+    fi
+  fi
   local limit
-  limit=$(wait_limit 10)
+  limit=$(wait_limit $(( end_held ? 15 : 10 )))
   if ! guard_running; then
+    if (( end_held )); then
+      if ! held_terminate; then
+        echo "tunlock: held_runs: held sessions did not exit; rules kept" >&2
+        return 1
+      fi
+    elif (( $(held_count) > 0 )); then
+      echo "tunlock: held_runs: $(held_count) held session(s) still running; run: tunlock direct --end-held" >&2
+      return 1
+    fi
     (umask 022; mkdir -p "$STATE_DIR"; echo direct > "$STATE_DIR/mode")
     if pf_release; then
       stop_keeper_and_service
@@ -2114,9 +2363,14 @@ cmd_direct() {
     echo "tunlock: guard not running and pf did not remove the rules; direct mode NOT confirmed" >&2
     return 1
   fi
-  if ! request_mode direct "$limit"; then
+  if ! request_mode direct "$limit" "$end_held"; then
     cmd_status || true
     echo "tunlock: the guard did not answer this request; direct mode NOT confirmed" >&2
+    return 1
+  fi
+  if [[ $(state_get refused) == held_runs ]]; then
+    held_n=$(state_get held)
+    echo "tunlock: held_runs: ${held_n:-1} held session(s) still running; run: tunlock direct --end-held" >&2
     return 1
   fi
   [[ $(compute_verdict) == direct ]] || { cmd_status || true; echo "tunlock: direct mode NOT confirmed" >&2; return 1; }
@@ -2214,6 +2468,8 @@ reason_text() {
     pf_disabled) echo "pf is disabled; the guard retries, run: tunlock doctor" ;;
     pf_unreachable) echo "the root pf ruleset does not reach tunlock's anchor; run: tunlock doctor" ;;
     pf_no_rules) echo "tunlock's anchor holds no rules; run: tunlock doctor" ;;
+    held_runs) echo "held sessions from an earlier config are still running; end them before changing protection" ;;
+    hold_failed) echo "could not register held session with the guard" ;;
     sleep) echo "the Mac is going to sleep; the exit is checked again after wake" ;;
     tun_ambiguous) tun_conflict_text ;;
     no_tun) echo "no TUN interface; turn on your TUN app in TUN mode" ;;
@@ -2242,7 +2498,7 @@ entry_desc() {
 # when tunlock refuses, 126/127 when the command cannot run, otherwise the
 # command's own status (it replaces this process: same pid, tty, signals).
 RUN_REFUSED=125
-RUN_USAGE='tunlock run [--quiet] [--timeout SECONDS] [--locale LOCALE] [--timezone IANA_ZONE] -- command [args]'
+RUN_USAGE='tunlock run [--hold] [--quiet] [--timeout SECONDS] [--locale LOCALE] [--timezone IANA_ZONE] -- command [args]'
 run_locales() { LC_ALL=C /usr/bin/locale -a; }
 run_has_value() { [[ -n $1 && $1 != *$'\n'* ]] && grep -Fxq -- "$1" <<< "$2"; }
 run_valid_timezone() {
@@ -2286,13 +2542,15 @@ codex_env_override() {
 }
 
 cmd_run() {
-  local timeout=30 quiet=0 run_locale='' run_tz=''
+  local -a orig_args=("$@")
+  local timeout=30 quiet=0 hold=0 run_locale='' run_tz=''
   local preview=0 expected_region=''
   local launch_path=$USER_PATH launch_zdotdir=${ZDOTDIR+set:}${ZDOTDIR-}
   local inherited_lang=${LANG-<unset>} inherited_lc=${LC_ALL-<unset>} inherited_tz=${TZ-<unset>}
   local -a launch_env=()
   while (( $# )); do
     case $1 in
+      --hold) hold=1; shift ;;
       -q | --quiet) quiet=1; shift ;;
       --timeout) [[ ${2:-} =~ ^[0-9]{1,4}$ ]] || { echo "tunlock run: --timeout takes seconds" >&2; return 2; }
                  timeout=$2; shift 2 ;;
@@ -2319,7 +2577,7 @@ cmd_run() {
     esac
   done
   if (( preview )); then
-    [[ $# == 0 && -z $expected_region && ! ${launch_env[0]+set} ]] || { echo "tunlock run: preview takes no command, fingerprint or launch environment" >&2; return 2; }
+    [[ $# == 0 && -z $expected_region && ! ${launch_env[0]+set} && $hold == 0 ]] || { echo "tunlock run: preview takes no command, --hold, fingerprint or launch environment" >&2; return 2; }
   elif (( $# == 0 )); then
     echo "usage: $RUN_USAGE" >&2
     return 2
@@ -2339,6 +2597,20 @@ cmd_run() {
     [[ -n $bin ]] || { echo "tunlock run: $1: command not found" >&2; return 127; }
   fi
   run_refuse() { echo "tunlock run: not started: $*" >&2; return "$RUN_REFUSED"; }
+  if (( hold )); then
+    local cur_pgid
+    cur_pgid=$(LC_ALL=C ps -o pgid= -p "$$" 2>/dev/null | tr -d ' ' || true)
+    if [[ $cur_pgid != "$$" ]]; then
+      if [[ -z ${TUNLOCK_HOLD_PGID_TRIED:-} && -x /usr/bin/perl ]]; then
+        export TUNLOCK_HOLD_PGID_TRIED=1
+        PATH=$USER_PATH exec /usr/bin/perl -MPOSIX -e 'POSIX::setpgid(0, 0) or exit 1; exec @ARGV' -- \
+          /bin/bash "${BASH_SOURCE[0]}" run "${orig_args[@]}"
+      fi
+      run_refuse "cannot isolate process group for --hold"
+      return
+    fi
+    unset TUNLOCK_HOLD_PGID_TRIED
+  fi
   local me hash deadline id ans reason='' got
   hash=$(conf_hash) || true
   load_config >/dev/null
@@ -2349,7 +2621,11 @@ cmd_run() {
   deadline=$(( $(date +%s) + timeout ))
   while :; do
     id=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
-    ( umask 022; : > "$CHECK_DIR/$id" ) || { run_refuse "cannot ask the guard for a check"; return; }
+    if (( hold )); then
+      ( umask 022; printf 'hold=1\npid=%s\n' "$$" > "$CHECK_DIR/$id" ) || { run_refuse "cannot ask the guard for a check"; return; }
+    else
+      ( umask 022; : > "$CHECK_DIR/$id" ) || { run_refuse "cannot ask the guard for a check"; return; }
+    fi
     ans=$ANSWER_DIR/$id got=0
     while (( $(date +%s) <= deadline )); do
       [[ -f $ans ]] && { got=1; break; }
@@ -2368,13 +2644,17 @@ cmd_run() {
     [[ $(run_get config) == "$hash" ]] || { run_refuse "the configuration changed since the guard started; apply it first"; return; }
     reason=$(run_get reason)
     if [[ $(run_get mode) == protected && $(run_get probed) == 1 && $(run_get egress_ok) == 1 && $reason == ok ]]; then
+      if (( hold )) && [[ $(run_get held) != 1 ]]; then
+        run_refuse "the guard did not record --hold; update and apply tunlock"
+        return
+      fi
       # The answer is this tick's; the state must still agree right now.
       [[ $(compute_verdict) == protected ]] && break
       reason=$(compute_reason)
     fi
     case $reason in
       # Waiting does not help: the user or the exit has to change.
-      off | release_failed | pf_conflict | tun_ambiguous | exit_mismatch | proxy_auth)
+      off | release_failed | pf_conflict | tun_ambiguous | exit_mismatch | proxy_auth | hold_failed)
         run_refuse "$reason: $(reason_text "$reason")"; return ;;
     esac
     (( $(date +%s) < deadline )) || { run_refuse "$reason: $(reason_text "$reason")"; return; }
@@ -2552,6 +2832,11 @@ cmd_status() {
   [[ -z $(state_get bypass) ]] || printf '%-8s %s\n' Direct "$(state_get bypass) (around the tunnel)"
   if [[ $(state_get ai_closed) == 1 ]]; then
     printf '%-8s %s\n' Closed "$(state_get ai_nets) (AI services: only through the tunnel)"
+  fi
+  local held
+  held=$(state_get held)
+  if [[ $held =~ ^[0-9]+$ ]] && (( held > 0 )); then
+    printf '%-8s %s\n' Held "$held active session(s) (end with: tunlock direct --end-held)"
   fi
   local reason
   reason=$(compute_reason)
@@ -2862,7 +3147,8 @@ tunlock $VERSION: SSH tunnel keeper with a pf kill switch for macOS
 
   tunlock on          protect: rules first, then SSH and the TUN client; fails closed
   tunlock off         everything off: no rules, SSH port freed, TUN client stopped;
-                      asks first while AI clients run (--force: don't ask)
+                      asks first while AI clients run (--force: don't ask,
+                      --end-held: terminate held run sessions before removing rules)
   tunlock start       start the installed guard if launchd has not loaded it;
                       a running guard is left as it is
   tunlock ai-clients  running AI clients that would reconnect directly once off
@@ -2912,6 +3198,18 @@ main() {
         [[ -z ${TUNLOCK_TEST_BETWEEN:-} ]] || "$TUNLOCK_TEST_BETWEEN" "$n"
       done ;;
     _sync-resolvers) test_only; load_config; G_WARNING=''; sync_resolvers; echo "warning=$G_WARNING" ;;  # tests
+    _held-check)
+      local exclude=''
+      if [[ ${1:-} == --config-hash ]]; then exclude=${2:-}; fi
+      local n
+      n=$(held_count "$exclude")
+      echo "$n"
+      (( n == 0 )) ;;
+    _held-end)
+      require_root
+      local exclude=''
+      if [[ ${1:-} == --config-hash ]]; then exclude=${2:-}; fi
+      held_terminate "$exclude" ;;
     ssh-run) cmd_ssh_run ;;
     ssh-command)
       load_config

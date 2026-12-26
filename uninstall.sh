@@ -1,8 +1,9 @@
 #!/bin/bash
 # Remove tunlock. Turns protection off first, so the Mac is not left blocked.
-# Usage: sudo ./uninstall.sh [--purge] [--user NAME]
-#   --purge  also delete the config
-#   --user   account whose SSH agent to remove (default: the one that ran sudo)
+# Usage: sudo ./uninstall.sh [--purge] [--end-held] [--user NAME]
+#   --purge     also delete the config
+#   --end-held  terminate held run sessions before removing rules
+#   --user      account whose SSH agent to remove (default: the one that ran sudo)
 #
 # Order matters: stop the guard, remove the pf rules and release the pf
 # reference, and confirm both. Only then delete files. If pf does not
@@ -24,9 +25,11 @@ else
 fi
 USER_NAME=${SUDO_USER:-}
 PURGE=0
+END_HELD=0
 while (( $# )); do
   case $1 in
     --purge) PURGE=1 ;;
+    --end-held) END_HELD=1 ;;
     --user) USER_NAME=${2:-}; shift ;;
     *) echo "unknown option $1" >&2; exit 2 ;;
   esac
@@ -53,8 +56,23 @@ if [[ -e $CONF ]]; then
   [[ -n $anchor ]] || { anchor=unknown; stop "cannot read PF_ANCHOR from $CONF"; }
 fi
 
-# 1. Stop the guard so it cannot load rules again.
-if [[ -x $CLI ]]; then "$CLI" direct >/dev/null 2>&1 || true; fi
+# 1. Refuse if held run sessions are still alive, unless --end-held ends them first.
+if [[ -x $CLI ]]; then
+  held_n=$(TUNLOCK_RUN_DIR=$RUN_DIR "$CLI" _held-check 2>/dev/null || true)
+  if [[ $held_n =~ ^[0-9]+$ ]] && (( held_n > 0 )); then
+    if (( ! END_HELD )); then
+      stop "held_runs: $held_n held session(s) still running; re-run with --end-held to terminate them first"
+    fi
+    TUNLOCK_RUN_DIR=$RUN_DIR "$CLI" _held-end || stop "held_runs: held sessions did not exit"
+  fi
+fi
+
+# 2. Stop the guard so it cannot load rules again.
+if [[ -x $CLI ]]; then
+  if (( END_HELD )); then "$CLI" direct --end-held >/dev/null 2>&1 || true
+  else "$CLI" direct >/dev/null 2>&1 || true
+  fi
+fi
 launchctl bootout system/tunlock.autoupdate 2>/dev/null || true
 launchctl bootout system/tunlock.guard 2>/dev/null || true
 

@@ -28,7 +28,11 @@ case $op in
     grep -v '^#' <<< "$rules" > "$store" ;;
   flush)
     if [[ $arg == states ]]; then [[ ! -e $STUB/states_fail ]] || exit 1; echo flush >> "$STUB/states.log"
-    else [[ ! -e $STUB/flush_fail ]] || exit 1; : > "$store"; fi ;;
+    else
+      [[ ! -e $STUB/flush_fail ]] || exit 1
+      [[ -z ${TUNLOCK_TEST_HELD_LOG:-} ]] || echo "pf_flush" >> "$TUNLOCK_TEST_HELD_LOG"
+      : > "$store"
+    fi ;;
   show)
     case $arg in
       info) [[ -e $STUB/enabled ]] && echo "Status: Enabled for 0 days" || echo "Status: Disabled" ;;
