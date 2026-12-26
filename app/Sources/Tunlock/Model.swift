@@ -72,20 +72,63 @@ enum Verdict {
 }
 
 /// Why off asks first.
-enum OffPrompt: Equatable {
-    case clients([String])
-    case checkFailed
+func ruSessionsAcc(_ n: Int) -> String {
+    let m100 = n % 100, m10 = n % 10
+    if m10 == 1 && m100 != 11 { return "сессию" }
+    if (2...4).contains(m10) && !(12...14).contains(m100) { return "сессии" }
+    return "сессий"
+}
+
+func ruSessionsNom(_ n: Int) -> String {
+    let m100 = n % 100, m10 = n % 10
+    if m10 == 1 && m100 != 11 { return "сессия" }
+    if (2...4).contains(m10) && !(12...14).contains(m100) { return "сессии" }
+    return "сессий"
+}
+
+struct OffPrompt: Equatable {
+    enum ClientsState: Equatable {
+        case none
+        case clients([String])
+        case checkFailed
+    }
+
+    var clients: ClientsState
+    var heldCount: Int
 
     /// Claude's own processes: with AI_NETS on, Anthropic stays closed while off.
     static let claudeProcesses: Set<String> = ["claude", "Claude"]
 
+    var title: String {
+        if heldCount > 0 {
+            return L("Protected sessions are running", "Активны закреплённые сессии")
+        }
+        return clients == .checkFailed
+            ? L("Could not check AI apps", "Не удалось проверить AI-приложения")
+            : L("AI apps are still running", "AI-приложения ещё запущены")
+    }
+
+    var confirmButtonTitle: String {
+        if heldCount > 0 {
+            return L("End \(heldCount) \(heldCount == 1 ? "session" : "sessions") and turn off",
+                     "Завершить \(heldCount) \(ruSessionsAcc(heldCount)) и выключить")
+        }
+        return L("Turn off anyway", "Всё равно выключить")
+    }
+
     /// claudeClosed: the guard keeps Anthropic's networks closed outside the tunnel.
     func message(claudeClosed: Bool) -> String {
-        switch self {
+        var parts: [String] = []
+        if heldCount > 0 {
+            parts.append(L("\(heldCount) \(heldCount == 1 ? "session was" : "sessions were") started with tunlock run --hold. Turning Tunlock off will terminate \(heldCount == 1 ? "it" : "them") before removing firewall rules so traffic cannot leave directly.",
+                           "Через tunlock run --hold \(heldCount == 1 ? "запущена" : "запущено") \(heldCount) \(ruSessionsNom(heldCount)). Выключение Tunlock сначала завершит \(heldCount == 1 ? "её" : "их") и только потом снимет правила файрвола, чтобы трафик не ушёл напрямую."))
+        }
+        switch clients {
+        case .none:
+            break
         case .clients(let processes):
             let closed = claudeClosed ? processes.filter { Self.claudeProcesses.contains($0) } : []
             let open = processes.filter { !closed.contains($0) }
-            var parts: [String] = []
             if !open.isEmpty {
                 let list = aiDisplayNames(open).joined(separator: ", ")
                 parts.append(L("\(list): their next request will leave with your direct IP. Close them first (/exit in Claude Code), then turn Tunlock off.",
@@ -96,11 +139,11 @@ enum OffPrompt: Equatable {
                 parts.append(L("\(list): Anthropic stays closed while Tunlock is off, so their requests fail instead of leaving directly.",
                                "\(list): пока Tunlock выключен, Anthropic закрыт, поэтому их запросы не уйдут напрямую, а завершатся ошибкой."))
             }
-            return parts.joined(separator: " ")
         case .checkFailed:
-            return L("Tunlock could not check for running AI apps. If an AI client is open, its next request will leave with your direct IP.",
-                     "Tunlock не смог проверить, запущены ли AI-приложения. Если открыт AI-клиент, его следующий запрос уйдёт с вашим прямым IP.")
+            parts.append(L("Tunlock could not check for running AI apps. If an AI client is open, its next request will leave with your direct IP.",
+                           "Tunlock не смог проверить, запущены ли AI-приложения. Если открыт AI-клиент, его следующий запрос уйдёт с вашим прямым IP."))
         }
+        return parts.joined(separator: " ")
     }
 }
 
@@ -272,6 +315,7 @@ final class StatusModel: ObservableObject {
     }
 
     var mode: String { state["mode"] ?? "direct" }
+    var heldCount: Int { Int(state["held"] ?? "") ?? 0 }
 
     var installedVersion: String? { backendVersion(atPath: Paths.cli) }
     var bundledVersion: String? { backendVersion(atPath: Paths.bundledCLI) }
@@ -411,29 +455,39 @@ final class StatusModel: ObservableObject {
         guard mode == "protected", busy == nil, offPrompt == nil, !checkingOff else { return }
         checkingOff = true
         defer { checkingOff = false }
+        let held = heldCount
         let result = await runningAIProcesses()
         guard mode == "protected", busy == nil else { return }
         // A failed check is not "none running": the user decides.
-        guard let processes = result else { offPrompt = .checkFailed; return }
+        guard let processes = result else {
+            offPrompt = OffPrompt(clients: .checkFailed, heldCount: held)
+            return
+        }
         aiClients = aiDisplayNames(processes)
-        if processes.isEmpty { turnOff(confirmed: []) } else { offPrompt = .clients(processes) }
+        if processes.isEmpty && held == 0 {
+            turnOff(confirmed: [], endHeld: false)
+        } else {
+            offPrompt = OffPrompt(clients: processes.isEmpty ? .none : .clients(processes), heldCount: held)
+        }
     }
 
     func cancelOff() { offPrompt = nil }
 
-    /// Turns off after the AI clients warning was confirmed.
+    /// Turns off after the held sessions / AI clients warning was confirmed.
     func turnOffAnyway() {
         guard let prompt = offPrompt, mode == "protected", busy == nil else { return }
         cancelOff()
-        switch prompt {
-        case .clients(let processes): turnOff(confirmed: processes)
-        case .checkFailed: turnOff(confirmed: ["?"])
+        let endHeld = prompt.heldCount > 0
+        switch prompt.clients {
+        case .none: turnOff(confirmed: [], endHeld: endHeld)
+        case .clients(let processes): turnOff(confirmed: processes, endHeld: endHeld)
+        case .checkFailed: turnOff(confirmed: ["?"], endHeld: endHeld)
         }
     }
 
     /// The password prompt may wait for minutes: the CLI checks the clients
     /// again as root right before the rules go, against what was confirmed here.
-    private func turnOff(confirmed: [String]) {
+    private func turnOff(confirmed: [String], endHeld: Bool) {
         do {
             try FileManager.default.createDirectory(atPath: Paths.draftDir, withIntermediateDirectories: true)
             try (confirmed.map { $0 + "\n" }.joined()).write(toFile: Paths.offAck, atomically: true, encoding: .utf8)
@@ -442,27 +496,30 @@ final class StatusModel: ObservableObject {
                         "Не удалось сохранить подтверждение (\(error.localizedDescription)). Выключите в терминале: tunlock off")
             return
         }
-        switchMode(false)
+        switchMode(false, endHeld: endHeld)
     }
 
-    private func switchMode(_ protected: Bool) {
-        let cmd = protected ? "on" : "off"
+    private func switchMode(_ protected: Bool, endHeld: Bool = false) {
+        let args = protected ? ["on"] : (endHeld ? ["off", "--end-held"] : ["off"])
         if protected {
             busy = TunConfig.loadInstalled()?.builtinTun == true
                 ? L("Turning on: firewall, then the built-in sing-box…", "Включаю: сначала файрвол, затем встроенный sing-box…")
                 : L("Turning on: firewall, then SSH and the TUN app…", "Включаю: сначала файрвол, потом SSH и TUN-приложение…")
+        } else if endHeld {
+            busy = L("Ending protected sessions and turning off…", "Завершаю закреплённые сессии и выключаю…")
         } else {
             busy = L("Turning off…", "Выключаю…")
         }
         message = nil
         Task {
-            let r = await runCLIAsRoot(cmd)
+            let r = await runCLIAsRoot(args)
             busy = nil
             if !protected {
                 // Normally used up by the CLI; a cancelled prompt leaves it.
                 try? FileManager.default.removeItem(atPath: Paths.offAck)
-                if !r.ok, r.output.contains("after the confirmation") || r.output.contains("could not check AI clients again") {
+                if !r.ok, r.output.contains("after the confirmation") || r.output.contains("could not check AI clients again") || r.output.contains("held_runs") {
                     // Something started while the password prompt waited: ask again.
+                    refresh()
                     await askOff()
                     refresh()
                     return
@@ -549,13 +606,14 @@ final class StatusModel: ObservableObject {
     func apply(_ config: TunConfig, passwordless: Bool,
                confirmOff: Bool = FileManager.default.fileExists(atPath: Paths.confirmOff),
                verify: Bool = false,
+               endHeld: Bool = false,
                outbound: OutboundInstallPlan = .none) async -> ApplyReport? {
         // The menu shows it, and the verdict changes it causes raise no notifications.
         if verify {
             busy = L("Applying settings…", "Применяю настройки…")
             applyStartedAt = Date().timeIntervalSince1970
         }
-        let report = await install(config, passwordless: passwordless, confirmOff: confirmOff, verify: verify, outbound: outbound)
+        let report = await install(config, passwordless: passwordless, confirmOff: confirmOff, verify: verify, endHeld: endHeld, outbound: outbound)
         if verify {
             busy = nil
             applyStartedAt = .infinity
@@ -576,6 +634,7 @@ final class StatusModel: ObservableObject {
     }
 
     private func install(_ config: TunConfig, passwordless: Bool, confirmOff: Bool, verify: Bool,
+                         endHeld: Bool = false,
                          outbound: OutboundInstallPlan = .none) async -> ApplyReport? {
         let hadConfig = TunConfig.loadInstalled() != nil
         if let error = await config.validate() {
@@ -611,6 +670,7 @@ final class StatusModel: ObservableObject {
         if passwordless { cmd += " --sudoers" }
         if confirmOff { cmd += " --confirm-off" }
         if verify { cmd += " --verify" }
+        if endHeld { cmd += " --end-held" }
         let started = Date().timeIntervalSince1970
         let r = await runAsAdmin(cmd)
         refresh()
@@ -724,6 +784,7 @@ final class StatusModel: ObservableObject {
         case "pf_unreachable": return L("The system firewall does not reach Tunlock's rules. Run tunlock doctor.",
                                         "Системный файрвол не доходит до правил Tunlock. Запустите tunlock doctor.")
         case "pf_no_rules": return L("Tunlock's rules are not loaded. Run tunlock doctor.", "Правила Tunlock не загружены. Запустите tunlock doctor.")
+        case "held_runs": return L("Protected sessions from an earlier configuration are still running.", "Активны закреплённые сессии от предыдущей конфигурации.")
         case "stale": return Verdict.notRunning.explanation
         default: return L("The reason is unknown. Run tunlock status in Terminal.",
                           "Причина неизвестна. Запустите tunlock status в Терминале.")

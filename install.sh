@@ -1,6 +1,6 @@
 #!/bin/bash
 # Install tunlock: root guard (LaunchDaemon) + per-user SSH keeper (LaunchAgent).
-# Usage: sudo ./install.sh [--sudoers] [--confirm-off] [--user NAME] [--config FILE] [--outbound FILE | --update-outbound ...] [--verify]
+# Usage: sudo ./install.sh [--sudoers] [--confirm-off] [--end-held] [--user NAME] [--config FILE] [--outbound FILE | --update-outbound ...] [--verify]
 #   --sudoers      let the user switch modes and run the leak test without a password
 #                  (without it, an existing passwordless entry is removed)
 #   --confirm-off  turning protection off always asks for the Mac password, even
@@ -24,7 +24,7 @@ die() { echo "install: $*" >&2; exit 1; }
 # sudo asks for the password there and sudo -n fails.
 sudoers_entry() { # user cli confirm_off
   local cmds="$2 protect, $2 on, $2 test"
-  (( $3 )) || cmds+=", $2 direct, $2 off"
+  (( $3 )) || cmds+=", $2 direct, $2 direct --end-held, $2 off, $2 off --end-held"
   echo "$1 ALL=(root) NOPASSWD: $cmds"
 }
 # Reload a launchd job. bootout returns before launchd has dropped the job, and
@@ -178,11 +178,13 @@ OUTBOUND_SNI=''
 SUDOERS=0
 CONFIRM_OFF=0
 VERIFY=0
+END_HELD=0
 while (( $# )); do
   case $1 in
     --sudoers) SUDOERS=1 ;;
     --confirm-off) CONFIRM_OFF=1 ;;
     --verify) VERIFY=1 ;;
+    --end-held) END_HELD=1 ;;
     --user) USER_NAME=${2:-}; shift ;;
     --config) CONFIG_SOURCE=${2:?--config needs a file}; shift ;;
     --outbound) OUTBOUND_SOURCE=${2:?--outbound needs a file}; shift ;;
@@ -288,6 +290,30 @@ if [[ -e $config_to_check ]]; then
   fi
   if grep -Eq '^VPS_IP=(192\.0\.2|198\.51\.100|203\.0\.113)\.' "$config_to_check"; then
     die "$config_label still has the example VPS_IP"
+  fi
+  # Refuse applying a different config while held sessions from an older config
+  # are alive, unless --end-held explicitly terminates them first (#151).
+  new_conf_hash=$(shasum -a 256 < "$config_to_check" | awk '{ print $1 }')
+  outbound_changed=0
+  if [[ -n $staged_outbound ]]; then
+    if [[ ! -e $MANAGED_OUTBOUND ]] || ! cmp -s "$staged_outbound" "$MANAGED_OUTBOUND"; then
+      outbound_changed=1
+    fi
+  fi
+  held_filter=()
+  (( outbound_changed )) || held_filter=(--config-hash "$new_conf_hash")
+  held_n=$("$cli" _held-check ${held_filter[@]+"${held_filter[@]}"} 2>/dev/null || true)
+  if [[ $held_n =~ ^[0-9]+$ ]] && (( held_n > 0 )); then
+    if (( ! END_HELD )); then
+      (( ! VERIFY )) || echo "tunlock-apply: result=held_runs held=$held_n"
+      die "held_runs: $held_n held session(s) from another configuration are still running; re-run with --end-held to terminate them first"
+    fi
+    echo "install: ending $held_n held session(s) before applying new configuration"
+    if ! "$cli" _held-end ${held_filter[@]+"${held_filter[@]}"}; then
+      held_left=$("$cli" _held-check ${held_filter[@]+"${held_filter[@]}"} 2>/dev/null || echo "$held_n")
+      (( ! VERIFY )) || echo "tunlock-apply: result=held_runs held=$held_left"
+      die "held_runs: held sessions did not exit; configuration and pf rules left unchanged"
+    fi
   fi
 fi
 

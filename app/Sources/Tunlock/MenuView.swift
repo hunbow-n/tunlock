@@ -68,6 +68,12 @@ struct MenuView: View {
                     }
                     .disabled(model.busy != nil || model.offPrompt != nil)
                 }
+                if model.heldCount > 0 {
+                    Label(L("\(model.heldCount) protected \(model.heldCount == 1 ? "session" : "sessions") active",
+                            "Активны закреплённые сессии: \(model.heldCount)"), systemImage: "lock.shield")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
                 if !model.aiClients.isEmpty { aiClientsLine }
                 if model.keepingAwake {
                     Label(L("Mac stays awake while they run", "Mac не уснёт, пока они запущены"), systemImage: "cup.and.saucer")
@@ -371,8 +377,7 @@ struct MenuView: View {
     private func offConfirmation(_ prompt: OffPrompt) -> some View {
         card {
             VStack(alignment: .leading, spacing: 8) {
-                Text(prompt == .checkFailed ? L("Could not check AI apps", "Не удалось проверить AI-приложения")
-                     : L("AI apps are still running", "AI-приложения ещё запущены"))
+                Text(prompt.title)
                     .font(.headline)
                 Text(prompt.message(claudeClosed: !(model.state["ai_nets"] ?? "").isEmpty))
                     .font(.callout)
@@ -385,7 +390,7 @@ struct MenuView: View {
                 Button(role: .destructive) {
                     model.turnOffAnyway()
                 } label: {
-                    Text(L("Turn off anyway", "Всё равно выключить")).frame(maxWidth: .infinity)
+                    Text(prompt.confirmButtonTitle).frame(maxWidth: .infinity)
                 }
             }
             .buttonStyle(.bordered)

@@ -424,9 +424,9 @@ Everything the app does is also a command:
 
 ```bash
 tunlock on            # firewall first, then SSH and the TUN app
-tunlock off           # nothing blocked, SSH port freed, TUN app stopped; asks first while recognized AI clients run
+tunlock off           # nothing blocked, SSH port freed, TUN app stopped; asks first while recognized AI clients run (--end-held to terminate held sessions)
 tunlock ai-clients    # AI apps still running that would reconnect directly once off
-tunlock run -- claude # start a command only after a fresh check of the exit (exit 125 if refused)
+tunlock run -- claude # start a command only after a fresh check of the exit (exit 125 if refused; --hold pins protection while it runs)
 tunlock status        # SSH, verified exit IP, pf state, why it is blocked  (--porcelain for scripts)
 sudo tunlock test     # live leak test: PASS / FAIL / SKIP per check, then what is UNCONFIRMED here
 tunlock doctor        # check the installation
@@ -445,18 +445,33 @@ Logs: `/var/log/tunlock.log` (guard) and `~/Library/Logs/tunlock-ssh.log`.
 The guard log also shows sleep acknowledgements, exit checks after wake, and
 when the tunnel reopens.
 
-`tunlock run [--quiet] [--timeout N] -- command [args]` runs as you, without
+`tunlock run [--hold] [--quiet] [--timeout N] -- command [args]` runs as you, without
 sudo. It asks the guard for a fresh exit check made for this very request and
 starts the command only if that check found protected mode, a verified exit
-and the configuration unchanged since the guard started. The check is made
-right before the start; it does not hold protection on afterwards, and an
-off at that very moment is not excluded yet (#21). Otherwise it exits with 125
-and the reason; 126/127 mean the command cannot run. The command replaces
-`tunlock run`, so its output, terminal, Ctrl-C and exit status are its own.
-After the start, the firewall keeps protecting it like any other program: if
-the exit is lost, its traffic is blocked, not sent directly. Switching
-Tunlock off does not stop it: from then on it goes out directly, like
-everything else.
+and the configuration unchanged since the guard started. Without `--hold`, the
+check is made right before the start and does not hold protection on afterwards:
+switching Tunlock off does not stop the command, and from then on it goes out
+directly like everything else. Otherwise `tunlock run` exits with 125 and the
+reason; 126/127 mean the command cannot run. The command replaces `tunlock run`,
+so its output, terminal, Ctrl-C and exit status are its own.
+
+With `--hold`, the guard records the process group (`pid`, process start time,
+`uid`, and active config hash) in its root-owned runtime directory before
+returning the check answer. While any held session is alive, `tunlock direct` /
+`tunlock off` (even with `--force`) and applying a different configuration
+refuse with `held_runs` without changing PF rules. To turn protection off or
+apply another configuration explicitly, use `tunlock direct --end-held` (or
+`install.sh --end-held`, or **End N sessions and turn off** in the app): the
+guard sends `SIGTERM` and then `SIGKILL` to each held process group, verifies
+they have exited, and only then changes PF rules. `tunlock status --porcelain`
+reports `held=<count>` and `config=<sha256>` so callers can verify the pin
+without calling `tunlock config`. Held records survive guard restarts; dead
+processes are pruned, and PID reuse is rejected via the process start time.
+
+**Boundary:** `--hold` tracks the process group created for the launched
+command. A child process that leaves the process group via `setsid` or a double
+fork is not covered; kernel-level isolation (a separate macOS user for agents
+with a PF `user` rule) is out of scope here and tracked as a separate spike.
 
 In **Settings → General → Terminal**, select any of `codex`, `claude`,
 `agy` (Antigravity CLI), and `gemini` (Gemini CLI). Review the startup file
