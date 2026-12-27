@@ -282,6 +282,46 @@ enum ConfigModelTests {
                                          configValidationError: nil, terminalIntegrationNeedsUpdate: true)
                 == .reapplySettings(reason: L("Terminal integration uses an older wrapper and needs to be re-applied.",
                                               "Интеграция с терминалом использует старую обёртку и требует повторного применения.")))
+
+        // Status delay vs stopped service (#149)
+        check("guard liveness: launchctl running state parses as running",
+              parseGuardLiveness(status: 0, output: "system/tunlock.guard = {\n\tstate = running\n\tpid = 123\n}") == .running)
+        check("guard liveness: waiting or unloaded job parses as stopped",
+              parseGuardLiveness(status: 0, output: "system/tunlock.guard = {\n\tstate = waiting\n}") == .stopped
+                && parseGuardLiveness(status: 113, output: "Could not find service") == .stopped)
+        check("guard liveness: spawn error stays unknown",
+              parseGuardLiveness(status: -1, output: "failed") == .unknown)
+
+        var tracker = StatusFreshnessTracker()
+        check("freshness: steady fresh updates stay fresh",
+              tracker.evaluate(now: 100, updated: 99, liveness: .unknown) == .fresh
+                && tracker.evaluate(now: 102, updated: 101, liveness: .unknown) == .fresh)
+        check("freshness: delayed status with running guard is delayed, not unresponsive",
+              tracker.evaluate(now: 112, updated: 101, liveness: .running) == .delayed)
+        check("freshness: repeated late updates stay stably delayed without flapping",
+              tracker.evaluate(now: 114, updated: 113, liveness: .running) == .delayed
+                && tracker.evaluate(now: 125, updated: 113, liveness: .running) == .delayed
+                && tracker.evaluate(now: 127, updated: 126, liveness: .running) == .delayed
+                && tracker.evaluate(now: 138, updated: 126, liveness: .running) == .delayed)
+        check("freshness: sustained steady updates recover back to fresh",
+              tracker.evaluate(now: 140, updated: 140, liveness: .running) == .delayed
+                && tracker.evaluate(now: 144, updated: 144, liveness: .running) == .delayed
+                && tracker.evaluate(now: 149, updated: 148, liveness: .running) == .delayed
+                && tracker.evaluate(now: 150, updated: 150, liveness: .running) == .fresh)
+        check("freshness: urgent fresh failure bypasses recovery hysteresis immediately",
+              tracker.evaluate(now: 162, updated: 150, liveness: .running) == .delayed
+                && tracker.evaluate(now: 164, updated: 164, liveness: .running, isUrgentFreshState: true) == .fresh)
+        check("freshness: confirmed stop while stale becomes unresponsive immediately",
+              tracker.evaluate(now: 176, updated: 164, liveness: .stopped) == .unresponsive)
+        var hung = StatusFreshnessTracker()
+        check("freshness: prolonged silence escalates to unresponsive even if launchd says running",
+              hung.evaluate(now: 115, updated: 100, liveness: .running) == .delayed
+                && hung.evaluate(now: 160, updated: 100, liveness: .running) == .delayed
+                && hung.evaluate(now: 161, updated: 100, liveness: .running) == .unresponsive)
+        var missing = StatusFreshnessTracker()
+        check("freshness: missing updated timestamp is unresponsive",
+              missing.evaluate(now: 100, updated: 0, liveness: .running) == .unresponsive)
+
         exit(failures == 0 ? 0 : 1)
     }
 }

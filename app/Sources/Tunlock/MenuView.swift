@@ -411,6 +411,8 @@ struct MenuView: View {
             (text, icon, color) = (L("Running, closed until Tunlock is on: \(names)", "Запущены, закрыты до включения Tunlock: \(names)"), "lock", .secondary)
         case .direct:
             (text, icon, color) = (L("Running, going direct: \(names)", "Запущены, идут напрямую: \(names)"), "exclamationmark.triangle", .orange)
+        case .delayed:
+            (text, icon, color) = (L("Running, status updating: \(names)", "Запущены, статус обновляется: \(names)"), "clock", .orange)
         default:
             (text, icon, color) = (L("Running, may go direct: \(names)", "Запущены, могут идти напрямую: \(names)"), "exclamationmark.triangle", .red)
         }
@@ -452,6 +454,7 @@ struct MenuView: View {
                 Hop(status: v == .protected ? .good : .warn,
                     title: L("Internet", "Интернет"),
                     detail: v == .protected ? L("only through the exit", "только через выход")
+                        : v == .delayed ? L("waiting for fresh status", "жду свежий статус")
                         : L("closed until the exit is verified", "закрыт, пока выход не проверен"),
                     last: true)
             }

@@ -5,7 +5,7 @@ import ServiceManagement
 import SwiftUI
 
 enum Verdict {
-    case notSetUp, starting, notRunning, protected, blocked, direct, unprotected, switchFailed
+    case notSetUp, starting, delayed, notRunning, protected, blocked, direct, unprotected, switchFailed
 
     var symbol: String {
         switch self {
@@ -14,6 +14,7 @@ enum Verdict {
         case .direct: return "shield.slash"
         case .notSetUp: return "shield"
         case .starting: return "hourglass"
+        case .delayed: return "clock"
         case .notRunning, .unprotected, .switchFailed: return "exclamationmark.triangle.fill"
         }
     }
@@ -21,7 +22,7 @@ enum Verdict {
     var color: Color {
         switch self {
         case .protected: return .green
-        case .blocked: return .orange
+        case .blocked, .delayed: return .orange
         case .direct: return .secondary
         case .notSetUp, .starting: return .secondary
         case .notRunning, .unprotected, .switchFailed: return .red
@@ -35,6 +36,7 @@ enum Verdict {
         case .direct: return L("Off", "Выключено")
         case .notSetUp: return L("Not set up", "Не настроено")
         case .starting: return L("Starting the service", "Запуск службы")
+        case .delayed: return L("Status delayed", "Данные не обновились")
         case .notRunning: return L("Service not running", "Служба не работает")
         case .unprotected: return L("Protection failed", "Защита не действует")
         case .switchFailed: return L("Switch failed", "Сбой переключения")
@@ -58,6 +60,9 @@ enum Verdict {
         case .starting:
             return L("Tunlock is checking its background service and starts it if it is not running.",
                      "Tunlock проверяет фоновую службу и запускает её, если она не работает.")
+        case .delayed:
+            return L("The background service is running, but its status has not updated yet. Protection is confirmed only when fresh data arrives.",
+                     "Фоновая служба работает, но статус пока не обновился. Защита подтверждается только по свежим данным.")
         case .notRunning:
             return L("The background service is not running, so protection cannot be turned on. Press Start service below.",
                      "Фоновая служба не работает, поэтому защиту не включить. Нажмите «Запустить службу» ниже.")
@@ -154,6 +159,11 @@ final class StatusModel: ObservableObject {
     @Published private(set) var state: [String: String] = [:]
     @Published private(set) var installed = false
     @Published private(set) var stale = true
+    @Published private(set) var freshness: StatusFreshness = .unresponsive
+    private var freshnessTracker = StatusFreshnessTracker()
+    private var serviceLiveness: ServiceLiveness = .unknown
+    private var livenessCheckedAt = Date.distantPast
+    private var checkingLiveness = false
     @Published private(set) var rate: (down: Double, up: Double)?
     @Published private(set) var totalDown: Double = 0
     @Published private(set) var totalUp: Double = 0
@@ -229,16 +239,37 @@ final class StatusModel: ObservableObject {
         if case .upToDate = serviceUpdate, serviceUpdateError != nil { serviceUpdateError = nil }
         checkPostUpdateSettings()
         if mode != "protected", offPrompt != nil { cancelOff() }
+        let now = Date().timeIntervalSince1970
         let updated = TimeInterval(s["updated"] ?? "") ?? 0
-        stale = Date().timeIntervalSince1970 - updated > 10
-        if installed, stale || Date().timeIntervalSince(backgroundCheckedAt) > 30 {
+        let rawStale = updated <= 0 || now - updated > freshnessTracker.staleThreshold
+        stale = rawStale
+        if !installed {
+            freshnessTracker.reset()
+            serviceLiveness = .unknown
+            livenessCheckedAt = .distantPast
+            freshness = .unresponsive
+        } else {
+            let rawVerdict = Self.rawFreshVerdict(s)
+            let urgent = rawVerdict == .blocked || rawVerdict == .unprotected || rawVerdict == .switchFailed
+            let nextFreshness = freshnessTracker.evaluate(
+                now: now, updated: updated, liveness: serviceLiveness, isUrgentFreshState: urgent)
+            if nextFreshness != freshness { freshness = nextFreshness }
+            if rawStale {
+                checkServiceLiveness()
+            } else if nextFreshness == .fresh {
+                serviceLiveness = .unknown
+                livenessCheckedAt = .distantPast
+            }
+        }
+        if installed, (freshness == .unresponsive && Date().timeIntervalSince(backgroundCheckedAt) > 10)
+            || Date().timeIntervalSince(backgroundCheckedAt) > 30 {
             backgroundCheckedAt = Date()
             let blocked = Self.launchdJobsDisallowed()
             if blocked != backgroundBlocked { backgroundBlocked = blocked }
         } else if !installed, backgroundBlocked {
             backgroundBlocked = false
         }
-        if installed, stale, !isAutoUpdating, !startAttempted, Date().timeIntervalSince(launchedAt) >= 6 { startService() }
+        if installed, freshness == .unresponsive, !isAutoUpdating, !startAttempted, Date().timeIntervalSince(launchedAt) >= 6 { startService() }
         // Tunnel traffic when there is a tunnel, otherwise the main connection.
         let iface = (s["tun"].flatMap { $0.isEmpty ? nil : $0 }) ?? primaryInterface()
         if iface != rateInterface { totalDown = 0; totalUp = 0 }
@@ -302,16 +333,48 @@ final class StatusModel: ObservableObject {
         }
     }
 
-    var verdict: Verdict {
-        if !installed { return .notSetUp }
-        if stale { return startingService || isAutoUpdating || (!startAttempted && Date().timeIntervalSince(launchedAt) < 6) ? .starting : .notRunning }
-        if state["mode"] == "direct" { return (state["error"] ?? "").isEmpty ? .direct : .switchFailed }
-        let rules = Int(state["pf_rules"] ?? "") ?? 0
-        if state["pf_enabled"] == "1", state["pf_reachable"] == "1", rules > 0, (state["error"] ?? "").isEmpty,
-           (state["pf_conflict"] ?? "").isEmpty {
-            return state["phase"] == "open" ? .protected : .blocked
+    private func checkServiceLiveness() {
+        guard !checkingLiveness, Date().timeIntervalSince(livenessCheckedAt) >= 4 else { return }
+        checkingLiveness = true
+        livenessCheckedAt = Date()
+        Task {
+            let r = await run("/bin/launchctl", ["print", "system/tunlock.guard"])
+            checkingLiveness = false
+            let next = parseGuardLiveness(status: r.status, output: r.output)
+            if next != serviceLiveness {
+                serviceLiveness = next
+                let now = Date().timeIntervalSince1970
+                let updated = TimeInterval(state["updated"] ?? "") ?? 0
+                let rawVerdict = Self.rawFreshVerdict(state)
+                let urgent = rawVerdict == .blocked || rawVerdict == .unprotected || rawVerdict == .switchFailed
+                let nextFreshness = freshnessTracker.evaluate(
+                    now: now, updated: updated, liveness: serviceLiveness, isUrgentFreshState: urgent)
+                if nextFreshness != freshness { freshness = nextFreshness }
+                trackVerdict()
+            }
+        }
+    }
+
+    private static func rawFreshVerdict(_ s: [String: String]) -> Verdict {
+        if s["mode"] == "direct" { return (s["error"] ?? "").isEmpty ? .direct : .switchFailed }
+        let rules = Int(s["pf_rules"] ?? "") ?? 0
+        if s["pf_enabled"] == "1", s["pf_reachable"] == "1", rules > 0, (s["error"] ?? "").isEmpty,
+           (s["pf_conflict"] ?? "").isEmpty {
+            return s["phase"] == "open" ? .protected : .blocked
         }
         return .unprotected
+    }
+
+    var verdict: Verdict {
+        if !installed { return .notSetUp }
+        switch freshness {
+        case .fresh:
+            return Self.rawFreshVerdict(state)
+        case .delayed:
+            return startingService || isAutoUpdating || (!startAttempted && Date().timeIntervalSince(launchedAt) < 6) ? .starting : .delayed
+        case .unresponsive:
+            return startingService || isAutoUpdating || (!startAttempted && Date().timeIntervalSince(launchedAt) < 6) ? .starting : .notRunning
+        }
     }
 
     var mode: String { state["mode"] ?? "direct" }
@@ -406,6 +469,9 @@ final class StatusModel: ObservableObject {
             let r = await runAsAdmin(cmd)
             busy = nil
             postUpdateCheckKey = ""
+            freshnessTracker.reset()
+            serviceLiveness = .unknown
+            livenessCheckedAt = .distantPast
             refresh()
             if r.cancelled {
                 serviceUpdateError = ApplyReport(title: L("Cancelled: nothing changed.", "Отменено: ничего не изменилось."))
@@ -531,6 +597,7 @@ final class StatusModel: ObservableObject {
                     ?? r.output.trimmingCharacters(in: .whitespacesAndNewlines)
             }
             directCheckedAt = .distantPast
+            freshnessTracker.reset()
             refresh()
         }
     }
@@ -575,6 +642,9 @@ final class StatusModel: ObservableObject {
                 message = r.output.split(separator: "\n").last { $0.hasPrefix("tunlock:") }.map(String.init)
                     ?? r.output.trimmingCharacters(in: .whitespacesAndNewlines)
             }
+            freshnessTracker.reset()
+            serviceLiveness = .unknown
+            livenessCheckedAt = .distantPast
             refresh()
         }
     }
@@ -673,6 +743,9 @@ final class StatusModel: ObservableObject {
         if endHeld { cmd += " --end-held" }
         let started = Date().timeIntervalSince1970
         let r = await runAsAdmin(cmd)
+        freshnessTracker.reset()
+        serviceLiveness = .unknown
+        livenessCheckedAt = .distantPast
         refresh()
         if r.cancelled { return ApplyReport(title: L("Cancelled: nothing changed.", "Отменено: ничего не изменилось.")) }
         if r.ok {
@@ -719,14 +792,14 @@ final class StatusModel: ObservableObject {
         let exit = [s["egress_ip"] ?? "", s["egress_country"].map { "\(flagEmoji($0)) \(countryName($0))" } ?? ""]
             .filter { !$0.isEmpty }.joined(separator: " ")
         switch v {
-        case .protected where from != .direct && from != .notSetUp:
+        case .protected where from != .direct && from != .notSetUp && from != .delayed && from != .starting:
             Notifier.post(L("Protected again", "Снова защищено"), L("Exit ", "Выход ") + exit)
         case .blocked where from == .protected:
             Notifier.post(L("Internet closed", "Интернет закрыт"), closeReason())
         case .unprotected:
             Notifier.post(L("Protection is not in force", "Защита не действует"),
                           s["pf_conflict"].flatMap { $0.isEmpty ? nil : $0 } ?? s["error"] ?? "")
-        case .notRunning where from == .protected || from == .blocked:
+        case .notRunning where from == .protected || from == .blocked || from == .delayed:
             Notifier.post(L("Tunlock service not responding", "Служба Tunlock не отвечает"),
                           L("Open Tunlock to see what happened.", "Откройте Tunlock, чтобы посмотреть, что случилось."))
         default:
@@ -737,7 +810,7 @@ final class StatusModel: ObservableObject {
     /// The guard's reason code (see guard_reason in bin/tunlock): "stale"
     /// when its state is old, "unknown" when a guard writes none.
     var reason: String {
-        if !installed || stale { return "stale" }
+        if !installed || freshness != .fresh { return "stale" }
         return state["reason"].flatMap { $0.isEmpty ? nil : $0 } ?? "unknown"
     }
 
@@ -785,7 +858,7 @@ final class StatusModel: ObservableObject {
                                         "Системный файрвол не доходит до правил Tunlock. Запустите tunlock doctor.")
         case "pf_no_rules": return L("Tunlock's rules are not loaded. Run tunlock doctor.", "Правила Tunlock не загружены. Запустите tunlock doctor.")
         case "held_runs": return L("Protected sessions from an earlier configuration are still running.", "Активны закреплённые сессии от предыдущей конфигурации.")
-        case "stale": return Verdict.notRunning.explanation
+        case "stale": return freshness == .delayed ? Verdict.delayed.explanation : Verdict.notRunning.explanation
         default: return L("The reason is unknown. Run tunlock status in Terminal.",
                           "Причина неизвестна. Запустите tunlock status в Терминале.")
         }
