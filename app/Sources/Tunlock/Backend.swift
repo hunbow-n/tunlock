@@ -1061,3 +1061,109 @@ enum HopNames {
         legacyKeys.forEach { UserDefaults.standard.removeObject(forKey: $0) }
     }
 }
+
+/// How launchd reports the background guard job (`tunlock.guard`).
+enum ServiceLiveness: Equatable {
+    case unknown
+    case running
+    case stopped
+}
+
+/// Parses `launchctl print system/tunlock.guard` exit status and output.
+/// A spawn failure (`status < 0`) stays `.unknown` so transient process errors
+/// are not misreported as a stopped service.
+func parseGuardLiveness(status: Int32, output: String) -> ServiceLiveness {
+    if status < 0 { return .unknown }
+    guard status == 0 else { return .stopped }
+    for line in output.split(whereSeparator: \.isNewline) {
+        let trimmed = line.trimmingCharacters(in: .whitespaces)
+        if trimmed == "state = running" { return .running }
+        if trimmed.hasPrefix("state = ") { return .stopped }
+    }
+    return .stopped
+}
+
+/// Freshness of the guard's state file, distinguishing a slow running service
+/// from a stopped or hung one (#149).
+enum StatusFreshness: Equatable {
+    /// Fresh state arriving steadily: safe to show the guard's actual verdict.
+    case fresh
+    /// Status is older than `staleThreshold` (or recovering from repeated delays)
+    /// while the service is running or not yet confirmed stopped. Protection must
+    /// not be reported as confirmed in this state.
+    case delayed
+    /// Service is confirmed stopped or has not updated past `unresponsiveThreshold`.
+    case unresponsive
+}
+
+/// Tracks state freshness with recovery hysteresis so repeated delayed ticks
+/// under high CPU load keep the UI stable without claiming confirmed protection
+/// on stale data (#149).
+struct StatusFreshnessTracker {
+    var staleThreshold: TimeInterval = 10
+    var unresponsiveThreshold: TimeInterval = 60
+    var recoveryWindow: TimeInterval = 10
+    var recoveryUpdatesRequired: Int = 2
+
+    private var wasDelayed = false
+    private var recoveryStart: TimeInterval?
+    private var recoveryUpdates = 0
+    private var lastRecoveryUpdated: TimeInterval = 0
+
+    mutating func reset() {
+        wasDelayed = false
+        recoveryStart = nil
+        recoveryUpdates = 0
+        lastRecoveryUpdated = 0
+    }
+
+    /// Evaluates current freshness from the latest `updated` timestamp and
+    /// launchd liveness. Urgent fresh states (e.g. blocked or unprotected)
+    /// bypass recovery hysteresis so failures are never hidden.
+    mutating func evaluate(
+        now: TimeInterval,
+        updated: TimeInterval,
+        liveness: ServiceLiveness,
+        isUrgentFreshState: Bool = false
+    ) -> StatusFreshness {
+        let age: TimeInterval = updated > 0 ? max(0, now - updated) : .infinity
+        let rawStale = updated <= 0 || now - updated > staleThreshold
+
+        if rawStale {
+            recoveryStart = nil
+            recoveryUpdates = 0
+            lastRecoveryUpdated = 0
+            if liveness == .stopped || age > unresponsiveThreshold {
+                return .unresponsive
+            }
+            wasDelayed = true
+            return .delayed
+        }
+
+        if !wasDelayed {
+            return .fresh
+        }
+
+        if isUrgentFreshState {
+            reset()
+            return .fresh
+        }
+
+        if recoveryStart == nil {
+            recoveryStart = now
+            recoveryUpdates = 1
+            lastRecoveryUpdated = updated
+        } else if updated > lastRecoveryUpdated {
+            recoveryUpdates += 1
+            lastRecoveryUpdated = updated
+        }
+
+        if let start = recoveryStart,
+           recoveryUpdates >= recoveryUpdatesRequired,
+           now - start >= recoveryWindow {
+            reset()
+            return .fresh
+        }
+        return .delayed
+    }
+}
