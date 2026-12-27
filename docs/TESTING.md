@@ -129,7 +129,7 @@ evaluated earlier would decide first and hide what tunlock does.
 15. **Held sessions (`tunlock run --hold`, #151).** On a separate test Mac in
     `PROTECTED` mode, start a held command that continuously probes IPv4, IPv6
     and DNS from both the process and a child process (for example:
-    `tunlock run --hold -- sh -c '(while :; do curl -4s --max-time 2 https://1.1.1.1/cdn-cgi/trace; curl -6s --max-time 2 https://1.1.1.1/cdn-cgi/trace; dig +time=1 +tries=1 example.com; sleep 0.2; done) & wait'`).
+    `tunlock run --hold -- sh -c '(while :; do curl -4s --max-time 2 https://1.1.1.1/cdn-cgi/trace; curl -6s --max-time 2 "https://[2606:4700:4700::1111]/cdn-cgi/trace"; dig +time=1 +tries=1 example.com; sleep 0.2; done) & wait'`).
     Verify `tunlock status --porcelain` shows `held=1` and `config=<sha256>`.
     Run `tunlock direct` and `tunlock direct --force`: both must refuse with
     `held_runs` and leave PF rules untouched. Repeat with a config change via
@@ -139,6 +139,9 @@ evaluated earlier would decide first and hide what tunlock does.
     turn off** action while capturing physical-interface traffic (`tcpdump -i en0`).
     Both the held process and its child must terminate before PF rules are
     removed, with no direct IPv4, IPv6 or DNS packets leaving on `en0`.
+    The IPv6 probe must fail throughout; that proves blocking only on a
+    network where the baseline run (step 1) saw IPv6 answer within the last
+    day, otherwise IPv6 is a SKIP, as in the table above.
 
 ## Results
 
